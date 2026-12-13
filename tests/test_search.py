@@ -320,3 +320,53 @@ def test_recall_three_char_token_matches_exact_and_prefix():
 
 def test_recall_short_token_still_matches_exactly():
     assert search_mod.recall([_rec("go to the shop")], "go") == [_rec("go to the shop")]
+
+
+def test_search_text_ranks_more_query_words_first():
+    recs = [
+        _rec("login page style"),
+        _rec("login bug fixed"),
+        _rec("database migration"),
+    ]
+    out = search_mod.search_text(recs, "login bug")
+    assert [r["text"] for r in out] == ["login bug fixed", "login page style"]
+
+
+def test_search_text_distinct_words_beat_repetition():
+    recs = [_rec("login login login"), _rec("login bug")]
+    out = search_mod.search_text(recs, "login bug")
+    assert [r["text"] for r in out] == ["login bug", "login login login"]
+
+
+def test_search_text_phrase_beats_scattered_words():
+    recs = [_rec("bug in the login flow"), _rec("login bug fixed")]
+    out = search_mod.search_text(recs, "login bug")
+    assert [r["text"] for r in out] == ["login bug fixed", "bug in the login flow"]
+
+
+def test_search_text_more_occurrences_rank_first():
+    recs = [_rec("login page"), _rec("login login page")]
+    out = search_mod.search_text(recs, "login")
+    assert [r["text"] for r in out] == ["login login page", "login page"]
+
+
+def test_search_text_ties_break_newest_first():
+    recs = [_rec("login first"), _rec("login second")]
+    out = search_mod.search_text(recs, "login")
+    assert [r["text"] for r in out] == ["login second", "login first"]
+
+
+def test_search_text_is_case_insensitive_substring_of_text_only():
+    recs = [
+        _rec("Fixed the LOGIN flow"),
+        _rec("unrelated note", tags=["login"]),
+    ]
+    assert search_mod.search_text(recs, "log") == [recs[0]]
+    assert search_mod.search_text(recs, "LOGIN") == [recs[0]]
+
+
+def test_search_text_limit_and_no_match():
+    recs = [_rec("login one"), _rec("login two"), _rec("login three")]
+    assert len(search_mod.search_text(recs, "login", limit=2)) == 2
+    assert search_mod.search_text(recs, "zzz") == []
+    assert search_mod.search_text(recs, "  ") == []

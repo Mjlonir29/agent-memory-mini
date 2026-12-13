@@ -930,6 +930,91 @@ def test_cli_recall_tag_filter(tmp_path):
     assert len(out) == 1 and "bug" in out[0]["tags"]
 
 
+def test_cli_search_ranks_best_text_match_first(tmp_path):
+    _run(tmp_path, "remember", "login page style")
+    _run(tmp_path, "remember", "login bug fixed")
+    _run(tmp_path, "remember", "database migration")
+    r = _run(tmp_path, "search", "login bug")
+    assert r.returncode == 0, r.stderr
+    assert [row["text"] for row in json.loads(r.stdout)] == [
+        "login bug fixed",
+        "login page style",
+    ]
+
+
+def test_cli_search_json_prints_single_line(tmp_path):
+    _run(tmp_path, "remember", "fixed login bug", "--tags", "bug,auth")
+    pretty = _run(tmp_path, "search", "login")
+    compact = _run(tmp_path, "search", "login", "--json")
+    assert pretty.returncode == 0, pretty.stderr
+    assert compact.returncode == 0, compact.stderr
+    assert len(pretty.stdout.splitlines()) > 1
+    assert len(compact.stdout.splitlines()) == 1
+    assert json.loads(compact.stdout) == json.loads(pretty.stdout)
+
+
+def test_cli_search_session_tag_and_limit_filters(tmp_path):
+    _run(tmp_path, "remember", "login bug in auth", "--session", "auth", "--tags", "bug")
+    _run(tmp_path, "remember", "login bug in billing", "--session", "billing", "--tags", "bug")
+    _run(tmp_path, "remember", "login page copy", "--session", "auth", "--tags", "copy")
+
+    by_session = _run(tmp_path, "search", "login", "--session", "auth")
+    assert by_session.returncode == 0, by_session.stderr
+    assert [row["session"] for row in json.loads(by_session.stdout)] == ["auth", "auth"]
+
+    by_tag = _run(tmp_path, "search", "login", "--tag", " Bug ")
+    assert by_tag.returncode == 0, by_tag.stderr
+    assert {row["text"] for row in json.loads(by_tag.stdout)} == {
+        "login bug in auth",
+        "login bug in billing",
+    }
+
+    combined = _run(
+        tmp_path, "search", "login bug", "--session", "auth", "--tag", "bug", "--limit", "1"
+    )
+    assert combined.returncode == 0, combined.stderr
+    assert [row["text"] for row in json.loads(combined.stdout)] == ["login bug in auth"]
+
+    limited = _run(tmp_path, "search", "login", "--limit", "2")
+    assert limited.returncode == 0, limited.stderr
+    assert len(json.loads(limited.stdout)) == 2
+
+
+def test_cli_search_no_match_is_clear_message_exit_zero(tmp_path):
+    _run(tmp_path, "remember", "fixed login bug")
+    r = _run(tmp_path, "search", "zzz")
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.strip() == "No notes found matching 'zzz'."
+    assert r.stderr == ""
+
+
+def test_cli_search_no_match_json_is_empty_array(tmp_path):
+    _run(tmp_path, "remember", "fixed login bug")
+    r = _run(tmp_path, "search", "zzz", "--json")
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.strip() == "[]"
+    assert json.loads(r.stdout) == []
+
+
+def test_cli_search_empty_store_is_clear_message_exit_zero(empty_store_dir):
+    r = _run(empty_store_dir, "search", "login")
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.strip() == "No notes found matching 'login'."
+
+
+@pytest.mark.parametrize("limit", ["0", "-1"])
+def test_cli_search_rejects_non_positive_limit(tmp_path, limit):
+    r = _run(tmp_path, "search", "login", "--limit", limit)
+    assert r.returncode == 2
+    assert "--limit must be a positive integer" in r.stderr
+
+
+def test_cli_search_rejects_blank_query(tmp_path):
+    r = _run(tmp_path, "search", "  ")
+    assert r.returncode == 2
+    assert "search query must not be empty" in r.stderr
+
+
 def test_cli_remember_normalizes_tags(tmp_path):
     saved = _run(tmp_path, "remember", "fixed login bug", "--tags", " Bug , AUTH ,bug, , ")
     assert saved.returncode == 0, saved.stderr

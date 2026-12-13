@@ -116,6 +116,15 @@ python -m agent_memory recall "login" --after 2026-11-01 --before 2026-11-30
 # Save the recall result as JSON as well as printing it
 python -m agent_memory recall "login" --out results.json
 
+# Search note text only, best match first (tags do not count as matches;
+# a note matching more query words ranks above one repeating a single word,
+# then an exact phrase, then more occurrences, then newest first)
+python -m agent_memory search "login bug"
+python -m agent_memory search "login" --session auth --tag bug --limit 5
+python -m agent_memory search "login" --json   # one line, for scripts
+# No match prints: No notes found matching 'zzz'. (exit code 0;
+# with --json it prints [] instead, so scripts always get JSON)
+
 # Count tags across all sessions or in one session
 python -m agent_memory tags
 python -m agent_memory tags --session auth
@@ -361,6 +370,8 @@ It uses the same store as the CLI: pass `--store PATH` before `tui`, or set `AGE
 **List date range.** `--after` and `--before` include their boundary dates, using each note's UTC day. Use either flag alone or both together; they combine with the other filters before `--limit` and `--reverse`.
 
 **Recall.** By default, score is how many query words appear in the text or tags, plus a recency bonus, so a recent note can outrank an older note with an equal keyword score; ties break newest first. A query word of 3 or more letters also matches a word it starts, so `log` finds `login`, `logout` and `logs`, while a shorter word such as `lo` must match exactly; at an equal score an exact match ranks above a prefix match. With `--exact`, the whole query must appear in the note text, ignoring case but preserving punctuation and whitespace. Tags do not count as phrase matches. Exact matches have equal scores and appear newest first with either `--sort` mode; an empty query lists newest notes. With `--fuzzy`, each query word scores 1 when it matches a word in the text or tags exactly or with a small typo (one edit, or two edits for words of 6 or more letters, where an insert, delete, substitute or swapped pair of letters each count as one edit; words shorter than 3 letters must match exactly). With `--regex`, the query is a regular expression searched over note text only, ignoring case; tags do not count, matches have equal scores and appear newest first, and an invalid pattern fails with a clear error and exit code 2. `--exact`, `--fuzzy` and `--regex` cannot be combined. All existing filters and `--limit` still apply. No embeddings, no LLM, so results are explainable and offline.
+
+**Search.** `search <query>` is a plain text search over note text only, ignoring case; tags never make a note match, so use `--tag` to narrow by tag. The query is split into words and matched as substrings, so `log` finds `login`, and a note needs only one query word to appear. Results rank best first: more distinct query words found, then the whole query as a phrase, then more total occurrences, then newest stored first. `--session`, `--tag` and `--limit` (default 10) filter before ranking. The default output is indented JSON like `recall`, and `--json` prints the same result on one line. When nothing matches, search prints a clear `No notes found matching ...` message and exits with code 0; with `--json` it prints `[]` instead, so scripts always get JSON. A blank query or a non-positive `--limit` fails with a clear error and exit code 2.
 
 **Summary.** Counts by tag, by session and by UTC day for the last N days (default 7), plus the 5 newest notes. It never invents content. With `--format markdown` the same counts print as Markdown headings and bullet lists instead of JSON.
 

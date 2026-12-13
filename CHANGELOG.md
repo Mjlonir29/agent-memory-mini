@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Search note text with `agent-memory search <query>`, ranked best match first (more distinct query words, then the exact phrase, then more occurrences, then newest first), with `--session`, `--tag` and `--limit` filters and single-line `--json` output; no match prints a clear message and exits with code 0 (`[]` with `--json`) (#157).
 - Explain why a point-in-time decision was chosen, ambiguous, or unavailable with `agent-memory resolve --explain` (#174).
 - Remove named workspaces with `agent-memory workspace remove <name>`, refusing to remove the currently active workspace or an unknown name (#176).
 - Inspect the effective store and session (with source) using `agent-memory config show`, and update `store` or `session` in the config file using `agent-memory config set <key> <value>` (#173).

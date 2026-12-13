@@ -18,6 +18,9 @@ Keyword mode also matches by prefix: a query token of at least 3 characters
 matches a note token it starts, so `log` matches `login`, `logout` and
 `logs`, while a shorter token such as `lo` must match exactly. An exact
 match still ranks above a prefix match at an equal score.
+
+The `search` command is a plain text search over note text only (tags do
+not count as matches): see `search_text` for its ranking.
 """
 
 import re
@@ -217,3 +220,36 @@ def recall(
         # recency bonus still orders within each group.
         scored.sort(key=lambda s: (s[0], s[1], s[2]), reverse=True)
     return [r for _, _, _, r in scored[:limit]]
+
+
+def search_text(records: list, query: str, limit: int = 10) -> list:
+    """Return up to `limit` records whose text matches *query*, best first.
+
+    Matching is a case-insensitive substring search over note text only;
+    tags never make a note match (use the CLI `--tag` filter for that).
+    The query is split into words, so `log` finds `login` and a note only
+    needs one query word to appear. Ranking, best first:
+
+    1. more distinct query words found in the text;
+    2. the whole query appearing as a phrase (whitespace normalised);
+    3. more total occurrences of the query words;
+    4. newest stored first, so ties break the same way as `recall`.
+
+    A blank query matches nothing and returns an empty list; the CLI
+    rejects a blank query before calling this.
+    """
+    terms = list(dict.fromkeys(query.casefold().split()))
+    if not terms:
+        return []
+    phrase = " ".join(query.casefold().split())
+    scored = []
+    for i, record in enumerate(records):
+        text = (record.get("text") or "").casefold()
+        counts = [text.count(term) for term in terms]
+        distinct = sum(1 for count in counts if count)
+        if not distinct:
+            continue
+        phrase_hit = int(phrase in " ".join(text.split()))
+        scored.append(((distinct, phrase_hit, sum(counts), i), record))
+    scored.sort(key=lambda item: item[0], reverse=True)
+    return [record for _score, record in scored[:limit]]

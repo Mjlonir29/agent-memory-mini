@@ -3,6 +3,7 @@
 Usage:
   python -m agent_memory remember "fixed login bug" --tags bug,auth
   python -m agent_memory recall "login bug"
+  python -m agent_memory search "login bug"
   python -m agent_memory list --limit 10
   python -m agent_memory summary --days 7
   python -m agent_memory count
@@ -582,6 +583,28 @@ def cmd_recall(args) -> int:
         print(f"error: invalid regex {args.query!r}: {exc}", file=sys.stderr)
         return 2
     return _print_json_out(results, single_line=args.json, out=args.out)
+
+
+def cmd_search(args) -> int:
+    if not _validate_limit(args.limit):
+        print("error: --limit must be a positive integer", file=sys.stderr)
+        return 2
+    if not args.query.strip():
+        print("error: search query must not be empty", file=sys.stderr)
+        return 2
+    records = store_mod.load_all(_store_path(args), passphrase=_passphrase_for(_store_path(args)))
+    session = _default_session(args)
+    if session:
+        records = [r for r in records if r.get("session") == session]
+    if args.tag:
+        tag = args.tag.strip().lower()
+        records = [r for r in records if tag in {t.lower() for t in r.get("tags", [])}]
+    results = search_mod.search_text(records, args.query, limit=args.limit)
+    if not results and not args.json:
+        print(f"No notes found matching {args.query!r}.")
+        return 0
+    _print_json(results, single_line=args.json)
+    return 0
 
 
 def cmd_list(args) -> int:
@@ -1572,6 +1595,18 @@ def build_parser() -> argparse.ArgumentParser:
         help="Also write the printed JSON to this file (parent directories are created).",
     )
     p.set_defaults(func=cmd_recall)
+
+    p = sub.add_parser("search", help="Search note text, best match first.")
+    p.add_argument("query", help="Words to search for in note text, ignoring case.")
+    p.add_argument("--limit", type=int, default=10, help="Maximum notes to return (default: 10).")
+    p.add_argument(
+        "--session",
+        default=None,
+        help="Only search notes in this session (default: the config file session).",
+    )
+    p.add_argument("--tag", default=None, help="Only search notes having this tag.")
+    p.add_argument("--json", action="store_true", help="Print the JSON result on one line.")
+    p.set_defaults(func=cmd_search)
 
     p = sub.add_parser("list", help="List newest notes.")
     p.add_argument("--limit", type=int, default=10)
