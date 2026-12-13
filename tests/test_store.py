@@ -315,3 +315,116 @@ def test_validate_store_reports_valid_and_bad_lines(tmp_path):
         (6, "missing id"),
         (7, "missing id, missing text"),
     ]
+
+
+def test_backup_never_overwrites_an_existing_backup(tmp_path):
+    p = tmp_path / "memory.jsonl"
+    store_mod.append(p, "keep this note")
+    fixed_now = datetime(2026, 11, 29, 11, 30, 0, tzinfo=timezone.utc)
+    first = store_mod.backup(p, now=fixed_now)
+    first_content = first.read_bytes()
+    store_mod.append(p, "another note")
+
+    second = store_mod.backup(p, now=fixed_now)
+
+    assert second == tmp_path / "backup-2026-11-29T113000-1.jsonl"
+    assert first.read_bytes() == first_content
+    assert second.read_bytes() == p.read_bytes()
+
+
+def test_restore_backup_replaces_store_and_backs_up_current_first(tmp_path):
+    p = tmp_path / "memory.jsonl"
+    store_mod.append(p, "old note")
+    backup = store_mod.backup(p)
+    backup_content = backup.read_bytes()
+    store_mod.append(p, "newer note")
+    current_content = p.read_bytes()
+    fixed_now = datetime(2026, 12, 5, 12, 45, 0, tzinfo=timezone.utc)
+
+    count, safety = store_mod.restore_backup(p, backup, now=fixed_now)
+
+    assert count == 1
+    assert safety == tmp_path / "backup-2026-12-05T124500.jsonl"
+    assert safety.read_bytes() == current_content
+    assert p.read_bytes() == backup_content
+    assert [r["text"] for r in store_mod.load_all(p)] == ["old note"]
+
+
+def test_restore_backup_to_missing_store_creates_it_without_safety_backup(tmp_path):
+    source = tmp_path / "source.jsonl"
+    store_mod.append(source, "old note")
+    backup = store_mod.backup(source)
+    target = tmp_path / "other" / "memory.jsonl"
+
+    count, safety = store_mod.restore_backup(target, backup)
+
+    assert count == 1
+    assert safety is None
+    assert target.read_bytes() == backup.read_bytes()
+    assert list(target.parent.glob("backup-*.jsonl")) == []
+
+
+def test_restore_backup_refuses_corrupt_file_and_changes_nothing(tmp_path):
+    p = tmp_path / "memory.jsonl"
+    store_mod.append(p, "keep this note")
+    current_content = p.read_bytes()
+    corrupt = tmp_path / "backup-corrupt.jsonl"
+    corrupt.write_text('{"id": "a1b2c3d4", "text": "good"}\nnot json\n', encoding="utf-8")
+
+    with pytest.raises(ValueError, match="backup file is corrupt.*line 2: not valid JSON"):
+        store_mod.restore_backup(p, corrupt)
+
+    assert p.read_bytes() == current_content
+    assert list(tmp_path.glob("backup-*.jsonl")) == [corrupt]
+
+
+def test_restore_backup_missing_file_raises(tmp_path):
+    p = tmp_path / "memory.jsonl"
+    store_mod.append(p, "keep this note")
+    current_content = p.read_bytes()
+
+    with pytest.raises(FileNotFoundError):
+        store_mod.restore_backup(p, tmp_path / "missing.jsonl")
+
+    assert p.read_bytes() == current_content
+
+
+def test_restore_encrypted_backup_needs_its_passphrase(tmp_path, fast_kdf):
+    from agent_memory import crypto as crypto_mod
+
+    source = tmp_path / "source.jsonl"
+    store_mod.initialize(source, passphrase=PASS)
+    store_mod.append(source, "secret old note", passphrase=PASS)
+    backup = store_mod.backup(source)
+    target = tmp_path / "memory.jsonl"
+    store_mod.append(target, "plain current note")
+    current_content = target.read_bytes()
+
+    with pytest.raises(store_mod.EncryptedStoreError):
+        store_mod.restore_backup(target, backup)
+    with pytest.raises(crypto_mod.DecryptionError):
+        store_mod.restore_backup(target, backup, passphrase="wrong passphrase")
+    assert target.read_bytes() == current_content
+
+    count, safety = store_mod.restore_backup(target, backup, passphrase=PASS)
+
+    assert count == 1
+    assert safety is not None
+    assert safety.read_bytes() == current_content
+    assert store_mod.is_encrypted(target)
+    assert [r["text"] for r in store_mod.load_all(target, passphrase=PASS)] == ["secret old note"]
+
+
+def test_restore_plain_backup_onto_encrypted_store_is_refused(tmp_path, fast_kdf):
+    source = tmp_path / "source.jsonl"
+    store_mod.append(source, "plain old note")
+    backup = store_mod.backup(source)
+    target = tmp_path / "memory.jsonl"
+    store_mod.initialize(target, passphrase=PASS)
+    store_mod.append(target, "secret current note", passphrase=PASS)
+    current_content = target.read_bytes()
+
+    with pytest.raises(ValueError, match="refusing to replace it with plain text"):
+        store_mod.restore_backup(target, backup, passphrase=PASS)
+
+    assert target.read_bytes() == current_content

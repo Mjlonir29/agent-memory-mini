@@ -47,6 +47,18 @@ python -m agent_memory backups
 python -m agent_memory backups --clean --older-than 30d
 python -m agent_memory backups --clean --older-than 30d --yes
 
+# Restore the store from a backup file. The backup is validated first and
+# a corrupt file is refused; without --yes a terminal asks for confirmation
+# (a non-terminal run only previews), and the current store is backed up
+# first so the restore can itself be undone
+python -m agent_memory restore backup-2026-12-05T120000.jsonl
+python -m agent_memory restore backup-2026-12-05T120000.jsonl --yes
+# Current store backed up to backup-2026-12-05T124500.jsonl
+# Restored 128 notes from backup-2026-12-05T120000.jsonl
+
+# Restore into a different store instead (--store goes before the command)
+python -m agent_memory --store other/memory.jsonl restore backup-2026-12-05T120000.jsonl --yes
+
 # Validate every line in the store file and report any corrupt records
 python -m agent_memory doctor
 

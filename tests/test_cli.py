@@ -2,6 +2,7 @@
 
 import argparse
 import csv
+import io
 import json
 import os
 import re
@@ -14,6 +15,7 @@ from pathlib import Path
 
 import pytest
 
+from agent_memory import __main__ as main_mod
 from agent_memory import __version__
 from agent_memory.__main__ import build_parser
 
@@ -433,6 +435,184 @@ def test_cli_doctor_reports_bad_line_and_exits_two(tmp_path):
         "Line 2: not valid JSON",
         "Line 3: missing text",
     ]
+
+
+def _make_backup(tmp_path):
+    """Save one note, back it up through the CLI, return (store, backup)."""
+    store = tmp_path / "memory.jsonl"
+    saved = _run(tmp_path, "remember", "old note", "--tags", "ops")
+    assert saved.returncode == 0, saved.stderr
+    result = _run(tmp_path, "backup")
+    assert result.returncode == 0, result.stderr
+    backup = Path(result.stdout.strip().removeprefix("Backed up to "))
+    return store, backup
+
+
+def test_cli_restore_happy_path_backs_up_current_store_first(tmp_path):
+    store, backup = _make_backup(tmp_path)
+    backup_content = backup.read_bytes()
+    saved = _run(tmp_path, "remember", "newer note")
+    assert saved.returncode == 0, saved.stderr
+    current_content = store.read_bytes()
+
+    result = _run(tmp_path, "restore", str(backup), "--yes")
+
+    assert result.returncode == 0, result.stderr
+    lines = result.stdout.splitlines()
+    assert len(lines) == 2
+    assert lines[0].startswith("Current store backed up to ")
+    safety = Path(lines[0].removeprefix("Current store backed up to "))
+    assert safety.parent == tmp_path
+    assert safety != backup
+    # The safety backup holds the pre-restore store, so the restore
+    # can itself be undone, and the store now holds the backup exactly.
+    assert safety.read_bytes() == current_content
+    assert lines[1] == f"Restored 1 note from {backup}."
+    assert store.read_bytes() == backup_content
+    listed = _run(tmp_path, "list")
+    assert [note["text"] for note in json.loads(listed.stdout)] == ["old note"]
+
+
+def test_cli_restore_without_yes_previews_and_changes_nothing(tmp_path):
+    store, backup = _make_backup(tmp_path)
+    saved = _run(tmp_path, "remember", "newer note")
+    assert saved.returncode == 0, saved.stderr
+    current_content = store.read_bytes()
+    backups_before = set(tmp_path.glob("backup-*.jsonl"))
+
+    result = _run(tmp_path, "restore", str(backup))
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == (
+        f"Would restore 1 note from {backup} to {store}. "
+        "The current store would be backed up first. Re-run with --yes to restore."
+    )
+    assert store.read_bytes() == current_content
+    assert set(tmp_path.glob("backup-*.jsonl")) == backups_before
+
+
+class _RestoreTtyStdin(io.StringIO):
+    def isatty(self):
+        return True
+
+
+@pytest.mark.parametrize(
+    ("answer", "restored"), [("y", True), ("yes", True), ("n", False), ("", False)]
+)
+def test_cli_restore_asks_for_confirmation_on_a_terminal(
+    tmp_path, monkeypatch, capsys, answer, restored
+):
+    store, backup = _make_backup(tmp_path)
+    backup_content = backup.read_bytes()
+    saved = _run(tmp_path, "remember", "newer note")
+    assert saved.returncode == 0, saved.stderr
+    current_content = store.read_bytes()
+    monkeypatch.setattr("sys.stdin", _RestoreTtyStdin())
+    prompts = []
+    monkeypatch.setattr("builtins.input", lambda prompt: prompts.append(prompt) or answer)
+
+    rc = main_mod.main(["--store", str(store), "restore", str(backup)])
+
+    assert rc == 0
+    assert len(prompts) == 1
+    assert "backed up first" in prompts[0]
+    assert "[y/N]" in prompts[0]
+    out = capsys.readouterr().out
+    if restored:
+        assert f"Restored 1 note from {backup}." in out
+        assert store.read_bytes() == backup_content
+    else:
+        assert out.strip() == "Restore cancelled."
+        assert store.read_bytes() == current_content
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "not json at all\n",
+        '{"id": "aaaa0001", "text": "valid note"}\n{"id": "aaaa0002"}\n',
+        "[1, 2, 3]\n",
+        '{"text": "no id"}\n',
+    ],
+    ids=["bad-json", "missing-text", "not-an-object", "missing-id"],
+)
+@pytest.mark.parametrize("flags", [(), ("--yes",)], ids=["preview", "confirmed"])
+def test_cli_restore_refuses_corrupt_backup(tmp_path, content, flags):
+    store = tmp_path / "memory.jsonl"
+    saved = _run(tmp_path, "remember", "keep this note")
+    assert saved.returncode == 0, saved.stderr
+    current_content = store.read_bytes()
+    corrupt = tmp_path / "backup-corrupt.jsonl"
+    corrupt.write_text(content, encoding="utf-8")
+
+    result = _run(tmp_path, "restore", str(corrupt), *flags)
+
+    assert result.returncode == 2
+    assert result.stdout == ""
+    assert "backup file is corrupt" in result.stderr
+    assert str(corrupt) in result.stderr
+    assert store.read_bytes() == current_content
+    # No safety backup is made for a restore that never runs.
+    assert list(tmp_path.glob("backup-*.jsonl")) == [corrupt]
+
+
+def test_cli_restore_refuses_non_utf8_backup(tmp_path):
+    store = tmp_path / "memory.jsonl"
+    saved = _run(tmp_path, "remember", "keep this note")
+    assert saved.returncode == 0, saved.stderr
+    current_content = store.read_bytes()
+    corrupt = tmp_path / "backup-corrupt.jsonl"
+    corrupt.write_bytes(b"\xff\xfe not utf-8\n")
+
+    result = _run(tmp_path, "restore", str(corrupt), "--yes")
+
+    assert result.returncode == 2
+    assert "backup file is corrupt" in result.stderr
+    assert "not valid UTF-8" in result.stderr
+    assert store.read_bytes() == current_content
+
+
+def test_cli_restore_missing_backup_fails(tmp_path):
+    store = tmp_path / "memory.jsonl"
+    saved = _run(tmp_path, "remember", "keep this note")
+    assert saved.returncode == 0, saved.stderr
+    current_content = store.read_bytes()
+    missing = tmp_path / "backup-missing.jsonl"
+
+    result = _run(tmp_path, "restore", str(missing), "--yes")
+
+    assert result.returncode == 2
+    assert result.stdout == ""
+    assert f"backup file not found: {missing}" in result.stderr
+    assert store.read_bytes() == current_content
+    assert list(tmp_path.glob("backup-*.jsonl")) == []
+
+
+def test_cli_restore_to_a_different_store_path(tmp_path):
+    store, backup = _make_backup(tmp_path)
+    backup_content = backup.read_bytes()
+    current_content = store.read_bytes()
+    other = tmp_path / "other" / "nested" / "memory.jsonl"
+
+    result = _run(tmp_path, "restore", str(backup), "--yes", store_path=other)
+
+    assert result.returncode == 0, result.stderr
+    # No current store at the target, so no safety backup is needed.
+    assert result.stdout.strip() == f"Restored 1 note from {backup}."
+    assert other.read_bytes() == backup_content
+    assert list(other.parent.glob("backup-*.jsonl")) == []
+    assert store.read_bytes() == current_content
+
+
+def test_cli_restore_refuses_to_restore_store_onto_itself(tmp_path):
+    store, _backup = _make_backup(tmp_path)
+    current_content = store.read_bytes()
+
+    result = _run(tmp_path, "restore", str(store), "--yes")
+
+    assert result.returncode == 2
+    assert "refusing to restore it onto itself" in result.stderr
+    assert store.read_bytes() == current_content
 
 
 def test_cli_init_force_without_yes_previews_and_clears_nothing(tmp_path):

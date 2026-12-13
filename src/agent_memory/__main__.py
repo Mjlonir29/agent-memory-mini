@@ -8,6 +8,7 @@ Usage:
   python -m agent_memory count
   python -m agent_memory sessions
   python -m agent_memory import notes.jsonl
+  python -m agent_memory restore backup-2026-12-05T120000.jsonl --yes
   python -m agent_memory forget a1b2c3d4
   python -m agent_memory edit a1b2c3d4 --text "fixed login bug properly" --tags bug,auth
   python -m agent_memory resolve login.rate_limit --at 2026-12-12 --scope mobile
@@ -1351,6 +1352,89 @@ def cmd_backups(args) -> int:
     return 0
 
 
+def cmd_restore(args) -> int:
+    """Restore the store from a backup file, safely.
+
+    The backup is validated first and a corrupt file is refused with
+    nothing changed. Without --yes, a terminal is asked to confirm and
+    a non-terminal run only previews what would happen. The current
+    store is backed up before it is replaced, so the restore can
+    itself be undone. --store (before the subcommand) selects a
+    different target store.
+    """
+    store_path = _store_path(args)
+    backup_path = Path(args.file)
+    # An encrypted backup needs its passphrase just to validate it; a
+    # plain or missing backup needs none. A wrong passphrase raises
+    # DecryptionError, which main() reports.
+    try:
+        passphrase = _passphrase_for(backup_path) if backup_path.is_file() else None
+        count = store_mod.validate_backup(store_path, backup_path, passphrase=passphrase)
+    except FileNotFoundError:
+        print(f"error: backup file not found: {backup_path}", file=sys.stderr)
+        return 2
+    except (store_mod.EncryptedStoreError, crypto_mod.DecryptionError):
+        raise
+    except UnicodeDecodeError:
+        print(
+            f"error: backup file is corrupt: {backup_path} is not valid UTF-8",
+            file=sys.stderr,
+        )
+        return 2
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    except OSError as exc:
+        print(f"error: cannot read {backup_path}: {exc}", file=sys.stderr)
+        return 2
+
+    noun = "note" if count == 1 else "notes"
+    has_current = store_path.is_file()
+    if not args.yes:
+        try:
+            is_tty = sys.stdin.isatty()
+        except (AttributeError, ValueError):
+            is_tty = False
+        if not is_tty:
+            safety_note = " The current store would be backed up first." if has_current else ""
+            print(
+                f"Would restore {count} {noun} from {backup_path} to {store_path}."
+                f"{safety_note} Re-run with --yes to restore."
+            )
+            return 0
+        safety_note = " The current store will be backed up first." if has_current else ""
+        try:
+            answer = input(
+                f"Restore {count} {noun} from {backup_path} to {store_path}?{safety_note} [y/N] "
+            )
+        except (EOFError, KeyboardInterrupt):
+            print("Restore cancelled.")
+            return 0
+        if answer.strip().lower() not in ("y", "yes"):
+            print("Restore cancelled.")
+            return 0
+
+    try:
+        count, safety = store_mod.restore_backup(store_path, backup_path, passphrase=passphrase)
+    except FileNotFoundError:
+        print(f"error: backup file not found: {backup_path}", file=sys.stderr)
+        return 2
+    except (store_mod.EncryptedStoreError, crypto_mod.DecryptionError):
+        raise
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    except OSError as exc:
+        print(f"error: cannot restore {backup_path} to {store_path}: {exc}", file=sys.stderr)
+        return 2
+    if safety is not None:
+        print(f"Current store backed up to {safety}")
+    noun = "note" if count == 1 else "notes"
+    print(f"Restored {count} {noun} from {backup_path}.")
+    _maybe_commit_store(store_path, f"restore {count} {noun} from {backup_path.name}")
+    return 0
+
+
 def cmd_doctor(args) -> int:
     checked, valid, errors = store_mod.validate_store(_store_path(args))
     print(f"Checked {checked} lines: {valid} valid, {len(errors)} bad.")
@@ -1792,6 +1876,15 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--older-than", metavar="Nd", help="Minimum backup age for --clean (e.g. 30d).")
     p.add_argument("--yes", action="store_true", help="Confirm bulk deletion without prompting.")
     p.set_defaults(func=cmd_backups)
+
+    p = sub.add_parser("restore", help="Restore the store from a backup file.")
+    p.add_argument("file", help="Path to the backup file to restore.")
+    p.add_argument(
+        "--yes",
+        action="store_true",
+        help="Restore without asking for confirmation (the current store is backed up first).",
+    )
+    p.set_defaults(func=cmd_restore)
 
     p = sub.add_parser("doctor", help="Validate the JSONL store line by line.")
     p.set_defaults(func=cmd_doctor)

@@ -25,6 +25,7 @@ unlock attempt.
 """
 
 import json
+import os
 import re
 import secrets
 import shutil
@@ -397,12 +398,20 @@ def decrypt_store(store_path: Path, passphrase: str) -> None:
 
 
 def backup(store_path: Path, now: datetime | None = None) -> Path:
-    """Copy *store_path* to a UTC timestamped backup in the same directory."""
+    """Copy *store_path* to a UTC timestamped backup in the same directory.
+
+    An existing backup from the same second is never overwritten: the
+    next free name gets a ``-1``, ``-2``, ... suffix instead.
+    """
     if not store_path.is_file():
         raise FileNotFoundError(store_path)
     moment = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     stamp = moment.strftime("%Y-%m-%dT%H%M%S")
     dest = store_path.parent / f"backup-{stamp}.jsonl"
+    suffix = 1
+    while dest.exists():
+        dest = store_path.parent / f"backup-{stamp}-{suffix}.jsonl"
+        suffix += 1
     shutil.copy2(store_path, dest)
     return dest
 
@@ -432,19 +441,12 @@ def parse_older_than(value: str) -> int | None:
     return int(match[1]) if match else None
 
 
-def validate_store(store_path: Path) -> tuple[int, int, list[tuple[int, str]]]:
-    """Validate each non-empty line in *store_path*.
-
-    Returns ``(checked, valid, errors)`` where ``errors`` is a list of
-    ``(line_number, reason)`` tuples (1-based). Missing store returns
-    ``(0, 0, [])``.
-    """
-    if not store_path.exists():
-        return 0, 0, []
+def _validate_text(text: str) -> tuple[int, int, list[tuple[int, str]]]:
+    """Validate JSONL *text* line by line; see validate_store."""
     checked = 0
     valid = 0
     errors: list[tuple[int, str]] = []
-    for lineno, raw_line in enumerate(store_path.read_text(encoding="utf-8").splitlines(), start=1):
+    for lineno, raw_line in enumerate(text.splitlines(), start=1):
         line = raw_line.strip()
         if not line:
             continue
@@ -467,3 +469,106 @@ def validate_store(store_path: Path) -> tuple[int, int, list[tuple[int, str]]]:
             continue
         valid += 1
     return checked, valid, errors
+
+
+def validate_store(store_path: Path) -> tuple[int, int, list[tuple[int, str]]]:
+    """Validate each non-empty line in *store_path*.
+
+    Returns ``(checked, valid, errors)`` where ``errors`` is a list of
+    ``(line_number, reason)`` tuples (1-based). Missing store returns
+    ``(0, 0, [])``.
+    """
+    if not store_path.exists():
+        return 0, 0, []
+    return _validate_text(store_path.read_text(encoding="utf-8"))
+
+
+def _read_backup(backup_path: Path, passphrase: str | None) -> tuple[bytes, int, bool]:
+    """Read and validate a backup file.
+
+    Returns ``(contents, note_count, encrypted)``. Raises
+    FileNotFoundError when the backup is missing, EncryptedStoreError
+    when it is encrypted and no passphrase was given,
+    crypto.DecryptionError on a wrong passphrase or tampered data, and
+    ValueError when the backup is corrupt (not UTF-8, or any line that
+    is not a readable note, by the same rules as validate_store).
+    """
+    if not backup_path.is_file():
+        raise FileNotFoundError(backup_path)
+    contents = backup_path.read_bytes()
+    try:
+        text = contents.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ValueError(f"backup file is corrupt: {backup_path} is not valid UTF-8") from exc
+    encrypted = crypto_mod.is_encrypted_text(text)
+    if encrypted:
+        if passphrase is None:
+            raise EncryptedStoreError("backup is encrypted; a passphrase is required")
+        text = crypto_mod.decrypt_text(text.strip().splitlines()[0], passphrase)
+    _checked, valid, errors = _validate_text(text)
+    if errors:
+        details = "; ".join(f"line {lineno}: {reason}" for lineno, reason in errors)
+        raise ValueError(f"backup file is corrupt: {backup_path} ({details})")
+    return contents, valid, encrypted
+
+
+def _check_restore_target(store_path: Path, backup_path: Path, backup_encrypted: bool) -> None:
+    """Refuse restoring a backup onto itself or downgrading encryption."""
+    if backup_path.resolve() == store_path.resolve():
+        raise ValueError("backup file is the current store; refusing to restore it onto itself")
+    if not backup_encrypted and is_encrypted(store_path):
+        raise ValueError(
+            "current store is encrypted but the backup is not; refusing to "
+            "replace it with plain text (decrypt the store first, or restore "
+            "an encrypted backup)"
+        )
+
+
+def validate_backup(store_path: Path, backup_path: Path, passphrase: str | None = None) -> int:
+    """Check that *backup_path* can be restored onto *store_path*.
+
+    Returns how many notes the backup holds. Raises the same errors as
+    restore_backup, without changing anything, so a caller can validate
+    (and refuse a corrupt file) before asking for confirmation.
+    """
+    _contents, count, encrypted = _read_backup(backup_path, passphrase)
+    _check_restore_target(store_path, backup_path, encrypted)
+    return count
+
+
+def restore_backup(
+    store_path: Path,
+    backup_path: Path,
+    passphrase: str | None = None,
+    now: datetime | None = None,
+) -> tuple[int, Path | None]:
+    """Replace *store_path* with the validated contents of *backup_path*.
+
+    Returns ``(note_count, safety_backup)``. The backup is validated
+    first (see _read_backup) and a corrupt file is refused with nothing
+    changed. When a current store exists it is backed up first (see
+    backup), so the restore can itself be undone; a missing store is
+    created, parent directories included, with no safety backup. The
+    backup contents land exactly as stored, so an encrypted backup
+    restores as an encrypted store, while a plain backup is refused
+    onto an encrypted store rather than silently downgrading it to
+    plain text. The whole swap holds the exclusive store lock, and the
+    new contents are moved into place with os.replace, so a concurrent
+    writer cannot interleave and a crash cannot leave a half-written
+    store.
+    """
+    validate_backup(store_path, backup_path, passphrase=passphrase)
+    store_path.parent.mkdir(parents=True, exist_ok=True)
+    with locking_mod.acquire(store_path):
+        # Re-read under the lock, so the bytes written are the bytes
+        # that were validated even if the backup changed meanwhile.
+        contents, count, encrypted = _read_backup(backup_path, passphrase)
+        _check_restore_target(store_path, backup_path, encrypted)
+        safety = backup(store_path, now=now) if store_path.is_file() else None
+        tmp_path = store_path.parent / f".{store_path.name}.restore-{secrets.token_hex(4)}.tmp"
+        try:
+            tmp_path.write_bytes(contents)
+            os.replace(tmp_path, store_path)
+        finally:
+            tmp_path.unlink(missing_ok=True)
+    return count, safety
