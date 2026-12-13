@@ -2,6 +2,7 @@
 
 import json
 import os
+import shlex
 import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
@@ -272,7 +273,9 @@ def test_cli_hooks_install_embeds_global_store_flag(tmp_path):
     assert result.returncode == 0, result.stderr
     snippet = json.loads(result.stdout)
     command = snippet["hooks"]["SessionStart"][0]["hooks"][0]["command"]
-    assert f"--store {tmp_path / 'memory.jsonl'}" in command
+    # shlex.quote wraps Windows paths (backslashes) in single quotes, so
+    # compare against the quoted form the command actually embeds.
+    assert f"--store {shlex.quote(str(tmp_path / 'memory.jsonl'))}" in command
 
 
 def test_cli_hooks_install_rejects_empty_session(tmp_path):
