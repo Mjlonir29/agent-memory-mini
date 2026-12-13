@@ -698,6 +698,13 @@ def test_cli_recall_sort_recency(tmp_path):
         "login bug fixed",
         "login page style",
     ]
+    # --sort relevance is the BM25 alias for the default score order.
+    r = _run(tmp_path, "recall", "login bug", "--sort", "relevance")
+    assert r.returncode == 0, r.stderr
+    assert [row["text"] for row in json.loads(r.stdout)] == [
+        "login bug fixed",
+        "login page style",
+    ]
 
 
 def test_cli_recall_recency_ranks_newer_note_first(tmp_path):

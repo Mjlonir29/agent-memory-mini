@@ -175,8 +175,8 @@ def _tool_recall(store_path, args, passphrase=None):
     if args.get("before") is not None:
         before = _parse_day(args["before"], "--before")
     sort = args.get("sort", "score")
-    if sort not in ("score", "recency"):
-        raise ToolError("--sort must be 'score' or 'recency'")
+    if sort not in ("score", "relevance", "recency"):
+        raise ToolError("--sort must be 'score', 'relevance' or 'recency'")
     exact = _as_bool(args.get("exact", False), "--exact")
     records = _apply_filters(store_mod.load_all(store_path, passphrase=passphrase), args)
     if days is not None:
@@ -303,8 +303,11 @@ TOOLS = [
                 },
                 "sort": {
                     "type": "string",
-                    "enum": ["score", "recency"],
-                    "description": "Order results by score (default) or recency.",
+                    "enum": ["score", "relevance", "recency"],
+                    "description": (
+                        "Order by BM25 relevance score (default; "
+                        "'relevance' is an alias) or recency."
+                    ),
                 },
                 "exact": {
                     "type": "boolean",

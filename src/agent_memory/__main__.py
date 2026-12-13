@@ -1561,9 +1561,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--before", default=None, help="Only search notes on or before YYYY-MM-DD.")
     p.add_argument(
         "--sort",
-        choices=("score", "recency"),
+        choices=("score", "relevance", "recency"),
         default="score",
-        help="Order results by score (default) or recency.",
+        help="Order by BM25 relevance score (default; 'relevance' is an alias) or recency.",
     )
     p.add_argument("--json", action="store_true", help="Print the JSON result on one line.")
     p.add_argument(
