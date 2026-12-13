@@ -268,6 +268,55 @@ claude mcp add agent-memory -- agent-memory mcp
 }
 ```
 
+## Claude Code hooks
+
+Load memory automatically at the start of every Claude Code session, and print a handoff brief when it ends, without the agent having to remember to recall or export. Print the hooks config snippet and paste it into `.claude/settings.json` in your project (or `~/.claude/settings.json` for every project), merging it with any hooks already there:
+
+```bash
+agent-memory hooks install
+```
+
+```json
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "agent-memory hooks session-start --session current"
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "agent-memory hooks session-end --session current"
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+Nothing is written for you: `hooks install` only prints the snippet, so an existing settings file is never overwritten. Use `--session NAME` to embed a different session name, and `--store PATH` (before or after `hooks install`) to embed a store path in both commands.
+
+On session start, Claude Code adds the hook's output to the agent's context. `hooks session-start` prints the most relevant notes for the session as markdown, ranked the same way as `recall`: pass keywords (`agent-memory hooks session-start "login rate" --session current`) to rank by keyword hits plus recency, or leave them out for the newest notes first. `--limit` caps how many notes print (default 10) and `--json` prints them as JSON instead. An empty store prints a clear "no notes recorded yet" line and still exits with code 0, so the hook never blocks a session from starting. Without `--session`, the config file session applies, and with neither, notes from every session count.
+
+On session end, `hooks session-end` prints a handoff brief in the same format as `export --format handoff`, covering the session's notes from the last 7 days (`--days` controls the window).
+
+To feed the hooks, save notes under the same session name the snippet uses:
+
+```bash
+agent-memory remember "login rate limit is 5 attempts per minute" --session current
+```
+
+The same two commands work with any agent that supports session hooks: run `session-start` when a session begins and feed its output to the agent, and run `session-end` when it finishes. For an encrypted store, set `AGENT_MEMORY_PASSPHRASE` in the hook's environment, since hooks do not run in a terminal.
+
 ## Git-backed sync
 
 Memory should follow you across machines. Git is the sync transport, and history comes free:

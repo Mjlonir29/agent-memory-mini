@@ -15,6 +15,9 @@ Usage:
   python -m agent_memory completion bash > ~/.bash_completion.d/agent-memory
   python -m agent_memory compact --before 2026-01-01
   python -m agent_memory mcp
+  python -m agent_memory hooks install
+  python -m agent_memory hooks session-start --session current
+  python -m agent_memory hooks session-end --session current
   python -m agent_memory init --encrypt
   python -m agent_memory encrypt
   python -m agent_memory decrypt
@@ -51,6 +54,7 @@ from . import compact as compact_mod
 from . import crypto as crypto_mod
 from . import gitsync as gitsync_mod
 from . import handoff as handoff_mod
+from . import hooks as hooks_mod
 from . import mcp as mcp_mod
 from . import resolve as resolve_mod
 from . import search as search_mod
@@ -1410,6 +1414,66 @@ def cmd_config_set(args) -> int:
     return 0
 
 
+def cmd_hooks_session_start(args) -> int:
+    """Print the notes a starting session should load, best match first.
+
+    Ranking is the same as `recall`: an optional query ranks by keyword
+    hits plus recency, and without one the newest notes come first.
+    Exit code is 0 even when the store is empty, so a SessionStart hook
+    never blocks a session from starting.
+    """
+    if not _validate_limit(args.limit):
+        print("error: --limit must be a positive integer", file=sys.stderr)
+        return 2
+    records = store_mod.load_all(_store_path(args), passphrase=_passphrase_for(_store_path(args)))
+    session = _default_session(args)
+    notes = hooks_mod.select_session_notes(
+        records, session=session, query=args.query or "", limit=args.limit
+    )
+    if args.json:
+        _print_json(notes)
+        return 0
+    print(hooks_mod.render_session_start(notes, session=session, query=args.query or ""), end="")
+    return 0
+
+
+def cmd_hooks_session_end(args) -> int:
+    """Print a handoff brief for the ending session.
+
+    Same format and default window as `export --format handoff`; an
+    empty store gives the clear empty brief, still with exit code 0.
+    """
+    if args.days is not None and args.days < 1:
+        print("error: --days must be a positive integer", file=sys.stderr)
+        return 2
+    records = store_mod.load_all(_store_path(args), passphrase=_passphrase_for(_store_path(args)))
+    session = _default_session(args)
+    days = args.days if args.days is not None else hooks_mod.DEFAULT_DAYS
+    print(hooks_mod.session_end_handoff(records, session=session, days=days), end="")
+    return 0
+
+
+def cmd_hooks_install(args) -> int:
+    """Print the Claude Code hooks JSON snippet to paste into settings.
+
+    Nothing is written: setup stays copy-paste, so an existing
+    `.claude/settings.json` is never overwritten. A `--store` given
+    before or after `hooks install` is embedded in both commands.
+    """
+    session = (args.session or "").strip()
+    if not session:
+        print("error: --session must not be empty", file=sys.stderr)
+        return 2
+    store = getattr(args, "store", None)
+    if store is not None:
+        store = store.strip()
+        if not store:
+            print("error: --store must not be empty", file=sys.stderr)
+            return 2
+    _print_json(hooks_mod.install_snippet(session=session, store=store))
+    return 0
+
+
 def cmd_completion(args) -> int:
     try:
         script = generate_completion(build_parser(), args.shell)
@@ -1743,6 +1807,64 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("mcp", help="Serve the store as an MCP server on stdio.")
     p.set_defaults(func=cmd_mcp)
+
+    p = sub.add_parser(
+        "hooks",
+        help="Claude Code session hooks: auto recall on start, handoff on end.",
+    )
+    hk = p.add_subparsers(dest="hooks_command", required=True)
+
+    hp = hk.add_parser(
+        "session-start",
+        help="Print the most relevant notes for the session (SessionStart hook).",
+    )
+    hp.add_argument(
+        "query",
+        nargs="?",
+        default="",
+        help="Optional keywords to rank by, like recall (default: newest first).",
+    )
+    hp.add_argument(
+        "--session",
+        default=None,
+        help="Only use notes in this session (default: the config file session).",
+    )
+    hp.add_argument("--limit", type=int, default=hooks_mod.DEFAULT_LIMIT)
+    hp.add_argument("--json", action="store_true", help="Print the selected notes as JSON.")
+    hp.set_defaults(func=cmd_hooks_session_start)
+
+    hp = hk.add_parser(
+        "session-end",
+        help="Print a handoff brief for the session (SessionEnd hook).",
+    )
+    hp.add_argument(
+        "--session",
+        default=None,
+        help="Only use notes in this session (default: the config file session).",
+    )
+    hp.add_argument(
+        "--days",
+        type=int,
+        default=None,
+        help="Only include notes from the last N days (default: 7, like export handoff).",
+    )
+    hp.set_defaults(func=cmd_hooks_session_end)
+
+    hp = hk.add_parser(
+        "install",
+        help="Print the Claude Code hooks JSON snippet for .claude/settings.json.",
+    )
+    hp.add_argument(
+        "--session",
+        default=hooks_mod.DEFAULT_SESSION,
+        help="Session name to embed in both hook commands (default: current).",
+    )
+    hp.add_argument(
+        "--store",
+        default=argparse.SUPPRESS,
+        help="Store path to embed in both hook commands.",
+    )
+    hp.set_defaults(func=cmd_hooks_install)
 
     p = sub.add_parser("workspace", help="Manage named workspaces (one store per project).")
     ws = p.add_subparsers(dest="workspace_command", required=True)

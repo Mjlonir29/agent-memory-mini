@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Load memory automatically in Claude Code with session hooks: `agent-memory hooks install` prints the JSON snippet to paste into `.claude/settings.json`, `hooks session-start` prints the session's most relevant notes (same ranking as `recall`, exit 0 on an empty store), and `hooks session-end` prints a handoff brief in the same format as `export --format handoff` (#150).
 - Explain why a point-in-time decision was chosen, ambiguous, or unavailable with `agent-memory resolve --explain` (#174).
 - Remove named workspaces with `agent-memory workspace remove <name>`, refusing to remove the currently active workspace or an unknown name (#176).
 - Inspect the effective store and session (with source) using `agent-memory config show`, and update `store` or `session` in the config file using `agent-memory config set <key> <value>` (#173).
