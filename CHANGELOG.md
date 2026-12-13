@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Prune empty or stale sessions with `agent-memory sessions prune --older-than 30d` or `--empty`: `--dry-run` (or omitting `--yes`) only lists what would be deleted, `--yes` deletes it, and the session named in the config file is never pruned (#158).
 - Explain why a point-in-time decision was chosen, ambiguous, or unavailable with `agent-memory resolve --explain` (#174).
 - Remove named workspaces with `agent-memory workspace remove <name>`, refusing to remove the currently active workspace or an unknown name (#176).
 - Inspect the effective store and session (with source) using `agent-memory config show`, and update `store` or `session` in the config file using `agent-memory config set <key> <value>` (#173).

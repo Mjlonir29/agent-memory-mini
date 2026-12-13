@@ -99,6 +99,15 @@ python -m agent_memory sessions
 python -m agent_memory sessions --sort count   # most notes first, ties by name
 python -m agent_memory sessions --sort name    # alphabetical
 
+# Prune stale sessions: preview first, then confirm with --yes
+# (without --yes nothing is deleted; the config file session is never pruned)
+python -m agent_memory sessions prune --older-than 30d --dry-run
+python -m agent_memory sessions prune --older-than 30d --yes
+# Sessions are derived from notes, so a session with zero notes does not
+# normally exist; --empty only ever matches such a session and never
+# touches a session that still has notes
+python -m agent_memory sessions prune --empty --dry-run
+
 # Count notes, or only recent ones in one session or tag
 python -m agent_memory count
 python -m agent_memory count --days 7
