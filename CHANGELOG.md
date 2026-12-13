@@ -9,6 +9,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Added
 
 - Rotate the store passphrase with `agent-memory encrypt --change-passphrase`: it prompts for the current passphrase, then the new one twice, and re-encrypts the store in place. A wrong current passphrase exits with code 2 and leaves the store untouched. For non-interactive use, set `AGENT_MEMORY_PASSPHRASE` to the current passphrase and `AGENT_MEMORY_NEW_PASSPHRASE` to the new one (#177).
+- Expose MCP resources and a prompt from `agent-memory mcp`: `memory://notes`, `memory://sessions`, `memory://tags` and `memory://note/<id>` (unknown ids return an MCP error), plus a `handoff` prompt with an optional `session` argument that returns the same brief as `export --format handoff` (#154).
+- Preview a compaction in full with `agent-memory compact --before DATE --dry-run`: the JSON report now carries a flat `would_archive_count` and `would_archive_ids`, and with `--delete-originals` also `would_delete_originals`, `would_delete_originals_count` and `would_delete_originals_ids`, while changing nothing and keeping `archived` at 0 (#175).
 - Explain why a point-in-time decision was chosen, ambiguous, or unavailable with `agent-memory resolve --explain` (#174).
 - Remove named workspaces with `agent-memory workspace remove <name>`, refusing to remove the currently active workspace or an unknown name (#176).
 - Inspect the effective store and session (with source) using `agent-memory config show`, and update `store` or `session` in the config file using `agent-memory config set <key> <value>` (#173).
