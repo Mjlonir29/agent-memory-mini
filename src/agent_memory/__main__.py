@@ -1185,6 +1185,12 @@ def cmd_compact(args) -> int:
         for plan in plans
     ]
     if args.dry_run:
+        # Flat, de-duplicated preview of the originals a real run would
+        # archive (and, with --delete-originals, remove from the store).
+        # Derived from the old records rather than the groups, so a note
+        # appearing in several tag groups is still counted only once.
+        preview_ids = list(dict.fromkeys(r["id"] for r in old if r.get("id")))
+        would_delete = bool(args.delete_originals and preview_ids)
         _print_json(
             {
                 "before": before.isoformat(),
@@ -1193,7 +1199,12 @@ def cmd_compact(args) -> int:
                 "groups": groups,
                 "summaries_created": 0,
                 "archived": 0,
+                "would_archive_count": len(preview_ids),
+                "would_archive_ids": preview_ids,
                 "deleted_originals": False,
+                "would_delete_originals": would_delete,
+                "would_delete_originals_count": len(preview_ids) if would_delete else 0,
+                "would_delete_originals_ids": preview_ids if would_delete else [],
                 "archive_path": str(archive),
             }
         )
