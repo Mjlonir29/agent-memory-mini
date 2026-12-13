@@ -30,6 +30,7 @@ import re
 import secrets
 import shutil
 import stat
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -397,6 +398,25 @@ def decrypt_store(store_path: Path, passphrase: str) -> None:
                 f.write(json.dumps(r, ensure_ascii=False) + "\n")
 
 
+def change_passphrase(store_path: Path, current_passphrase: str, new_passphrase: str) -> None:
+    """Re-encrypt an encrypted store under *new_passphrase*, in place.
+
+    Raises ValueError if the store is not encrypted or the new passphrase
+    is empty. The current passphrase is verified by decrypting first,
+    under the exclusive store lock, so a wrong current passphrase raises
+    crypto.DecryptionError and the file is left untouched. The records
+    are unchanged; only the passphrase that unlocks them changes, and
+    the fresh envelope carries a new random salt and nonce.
+    """
+    if not is_encrypted(store_path):
+        raise ValueError("store is not encrypted")
+    if not isinstance(new_passphrase, str) or not new_passphrase:
+        raise ValueError("passphrase must not be empty")
+    with locking_mod.acquire(store_path):
+        records = load_all(store_path, passphrase=current_passphrase)
+        _write_encrypted(store_path, records, new_passphrase)
+
+
 def backup(store_path: Path, now: datetime | None = None) -> Path:
     """Copy *store_path* to a UTC timestamped backup in the same directory.
 
@@ -536,6 +556,26 @@ def validate_backup(store_path: Path, backup_path: Path, passphrase: str | None 
     return count
 
 
+def _replace_into_place(tmp_path: Path, store_path: Path) -> None:
+    """Move *tmp_path* onto *store_path* with os.replace.
+
+    On Windows, replacing a file that another process momentarily
+    holds open (an indexer or antivirus scan of the just-written
+    store) raises PermissionError even though nothing is wrong, so
+    retry briefly before giving up. On POSIX the first attempt
+    succeeds and this is a plain os.replace.
+    """
+    deadline = time.monotonic() + 2.0
+    while True:
+        try:
+            os.replace(tmp_path, store_path)
+            return
+        except PermissionError:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.05)
+
+
 def restore_backup(
     store_path: Path,
     backup_path: Path,
@@ -568,7 +608,7 @@ def restore_backup(
         tmp_path = store_path.parent / f".{store_path.name}.restore-{secrets.token_hex(4)}.tmp"
         try:
             tmp_path.write_bytes(contents)
-            os.replace(tmp_path, store_path)
+            _replace_into_place(tmp_path, store_path)
         finally:
             tmp_path.unlink(missing_ok=True)
     return count, safety

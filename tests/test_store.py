@@ -254,6 +254,49 @@ def test_decrypt_store_wrong_passphrase_leaves_file_unchanged(tmp_path, fast_kdf
     assert store_mod.is_encrypted(p)
 
 
+def test_change_passphrase_rotates_and_preserves_records(tmp_path, fast_kdf):
+    p = tmp_path / "memory.jsonl"
+    store_mod.append(p, "fixed login bug", tags=["bug"])
+    store_mod.append(p, "second note")
+    store_mod.encrypt_store(p, PASS)
+    before = p.read_bytes()
+    store_mod.change_passphrase(p, PASS, "a brand new passphrase")
+    assert store_mod.is_encrypted(p)
+    assert p.read_bytes() != before
+    assert "fixed login bug" not in p.read_text(encoding="utf-8")
+    assert [r["text"] for r in store_mod.load_all(p, passphrase="a brand new passphrase")] == [
+        "fixed login bug",
+        "second note",
+    ]
+    with pytest.raises(store_mod.crypto_mod.DecryptionError):
+        store_mod.load_all(p, passphrase=PASS)
+
+
+def test_change_passphrase_wrong_current_leaves_file_unchanged(tmp_path, fast_kdf):
+    p = tmp_path / "memory.jsonl"
+    store_mod.append(p, "fixed login bug")
+    store_mod.encrypt_store(p, PASS)
+    before = p.read_bytes()
+    with pytest.raises(store_mod.crypto_mod.DecryptionError):
+        store_mod.change_passphrase(p, "wrong passphrase", "a brand new passphrase")
+    assert p.read_bytes() == before
+    assert [r["text"] for r in store_mod.load_all(p, passphrase=PASS)] == ["fixed login bug"]
+
+
+def test_change_passphrase_plain_store_and_empty_new_raise(tmp_path, fast_kdf):
+    p = tmp_path / "memory.jsonl"
+    store_mod.append(p, "fixed login bug")
+    before = p.read_bytes()
+    with pytest.raises(ValueError, match="not encrypted"):
+        store_mod.change_passphrase(p, PASS, "a brand new passphrase")
+    assert p.read_bytes() == before
+    store_mod.encrypt_store(p, PASS)
+    before = p.read_bytes()
+    with pytest.raises(ValueError, match="must not be empty"):
+        store_mod.change_passphrase(p, PASS, "")
+    assert p.read_bytes() == before
+
+
 def test_encrypt_missing_file_creates_encrypted_empty_store(tmp_path, fast_kdf):
     p = tmp_path / "memory.jsonl"
     store_mod.encrypt_store(p, PASS)
@@ -428,3 +471,32 @@ def test_restore_plain_backup_onto_encrypted_store_is_refused(tmp_path, fast_kdf
         store_mod.restore_backup(target, backup, passphrase=PASS)
 
     assert target.read_bytes() == current_content
+
+
+def test_restore_retries_replace_when_destination_is_momentarily_locked(tmp_path, monkeypatch):
+    # On Windows, os.replace onto a file another process momentarily
+    # holds open (indexer/antivirus) raises PermissionError; the
+    # restore must retry briefly instead of failing.
+    p = tmp_path / "memory.jsonl"
+    store_mod.append(p, "old note")
+    backup = store_mod.backup(p)
+    backup_content = backup.read_bytes()
+    store_mod.append(p, "newer note")
+
+    real_replace = store_mod.os.replace
+    attempts = []
+
+    def flaky_replace(src, dst):
+        attempts.append((src, dst))
+        if len(attempts) < 3:
+            raise PermissionError("destination is in use")
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(store_mod.os, "replace", flaky_replace)
+
+    count, safety = store_mod.restore_backup(p, backup)
+
+    assert count == 1
+    assert len(attempts) == 3
+    assert safety is not None
+    assert p.read_bytes() == backup_content

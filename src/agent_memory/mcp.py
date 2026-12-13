@@ -8,6 +8,11 @@ so a client can parse every line as a response.
 Tools: remember, recall, resolve, list, summary. Each tool mirrors the
 matching CLI command and returns the same JSON the CLI prints.
 
+Resources: memory://notes, memory://sessions and memory://tags return
+the same JSON as the matching CLI views, and memory://note/<id> returns
+one note. The handoff prompt returns the same markdown brief as
+`export --format handoff`, optionally narrowed to one session.
+
 An encrypted store works over MCP only when the passphrase is available
 without prompting: set AGENT_MEMORY_PASSPHRASE before starting the server.
 Stdio is the protocol channel, so the server can never prompt for it; a
@@ -20,10 +25,12 @@ from contextlib import suppress
 from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import TextIO
+from urllib.parse import unquote
 
 from . import __version__
 from . import crypto as crypto_mod
 from . import gitsync as gitsync_mod
+from . import handoff as handoff_mod
 from . import resolve as resolve_mod
 from . import search as search_mod
 from . import store as store_mod
@@ -36,6 +43,10 @@ SERVER_NAME = "agent-memory-mini"
 
 class ToolError(ValueError):
     """An argument error, reported back as a failed tool result."""
+
+
+class ResourceNotFoundError(ValueError):
+    """An unknown resource URI, reported with the MCP -32002 code."""
 
 
 def _as_str(value, flag):
@@ -393,6 +404,136 @@ TOOLS = [
     },
 ]
 
+
+RESOURCES = [
+    {
+        "uri": "memory://notes",
+        "name": "notes",
+        "description": "All notes in the memory store, as a JSON array.",
+        "mimeType": "application/json",
+    },
+    {
+        "uri": "memory://sessions",
+        "name": "sessions",
+        "description": "Note counts by session, as a JSON object.",
+        "mimeType": "application/json",
+    },
+    {
+        "uri": "memory://tags",
+        "name": "tags",
+        "description": "Note counts by tag, as a JSON object.",
+        "mimeType": "application/json",
+    },
+]
+
+RESOURCE_TEMPLATES = [
+    {
+        "uriTemplate": "memory://note/{id}",
+        "name": "note",
+        "description": "One note by id or unique id prefix, as a JSON object.",
+        "mimeType": "application/json",
+    }
+]
+
+PROMPTS = [
+    {
+        "name": "handoff",
+        "description": (
+            "Markdown handoff brief for the next agent session, the same "
+            "brief as export --format handoff (last 7 days)."
+        ),
+        "arguments": [
+            {
+                "name": "session",
+                "description": "Only include notes from this session.",
+                "required": False,
+            }
+        ],
+    }
+]
+
+
+def _load_records(store_path, passphrase=None):
+    if store_path is None:
+        return []
+    return store_mod.load_all(store_path, passphrase=passphrase)
+
+
+def _list_resources(store_path, passphrase=None):
+    resources = [dict(resource) for resource in RESOURCES]
+    for record in _load_records(store_path, passphrase):
+        note_id = str(record.get("id", ""))
+        if not note_id:
+            continue
+        text = " ".join(str(record.get("text", "")).split())
+        resources.append(
+            {
+                "uri": f"memory://note/{note_id}",
+                "name": f"note {note_id}",
+                "description": text[:80] or "One note from the memory store.",
+                "mimeType": "application/json",
+            }
+        )
+    return resources
+
+
+def _resource_contents(uri, payload):
+    return [
+        {
+            "uri": uri,
+            "mimeType": "application/json",
+            "text": json.dumps(payload, ensure_ascii=False),
+        }
+    ]
+
+
+def _read_resource(store_path, uri, passphrase=None):
+    if not isinstance(uri, str) or not uri.strip():
+        raise ToolError("resources/read requires a uri string")
+    uri = uri.strip()
+    if uri == "memory://notes":
+        return _resource_contents(uri, _load_records(store_path, passphrase))
+    if uri == "memory://sessions":
+        records = _load_records(store_path, passphrase)
+        return _resource_contents(uri, summary_mod.count_sessions(records))
+    if uri == "memory://tags":
+        records = _load_records(store_path, passphrase)
+        return _resource_contents(uri, summary_mod.count_tags(records))
+    prefix = "memory://note/"
+    if uri.startswith(prefix):
+        note_id = unquote(uri[len(prefix) :]).strip()
+        record = None
+        if note_id and "/" not in note_id and store_path is not None:
+            record = store_mod.find(store_path, note_id, passphrase=passphrase)
+        if record is None:
+            raise ResourceNotFoundError(f"unknown note {note_id!r}")
+        return _resource_contents(uri, record)
+    raise ResourceNotFoundError(f"unknown resource {uri!r}")
+
+
+def _get_prompt(store_path, params, passphrase=None):
+    name = params.get("name")
+    if name != "handoff":
+        raise ToolError(f"unknown prompt {name!r}")
+    arguments = params.get("arguments") or {}
+    if not isinstance(arguments, dict):
+        raise ToolError("prompt arguments must be an object")
+    unknown = sorted(set(arguments) - {"session"})
+    if unknown:
+        raise ToolError(f"unknown handoff argument {unknown[0]!r}")
+    session = _as_str(arguments.get("session"), "session")
+    if session is not None and not session.strip():
+        raise ToolError("session must be a non-empty string")
+    records = _load_records(store_path, passphrase)
+    if session is not None:
+        records = [r for r in records if r.get("session") == session]
+    text = handoff_mod.render_handoff(records, days=7)
+    return {
+        "description": PROMPTS[0]["description"],
+        "messages": [{"role": "user", "content": {"type": "text", "text": text}}],
+    }
+
+
 _HANDLERS = {
     "remember": _tool_remember,
     "recall": _tool_recall,
@@ -431,7 +572,11 @@ def _handle(store_path, request, passphrase=None):
             request_id,
             {
                 "protocolVersion": version,
-                "capabilities": {"tools": {}},
+                "capabilities": {
+                    "tools": {"listChanged": False},
+                    "resources": {"subscribe": False, "listChanged": False},
+                    "prompts": {"listChanged": False},
+                },
                 "serverInfo": {"name": SERVER_NAME, "version": __version__},
             },
         )
@@ -469,6 +614,32 @@ def _handle(store_path, request, passphrase=None):
                 "isError": False,
             },
         )
+    if method in (
+        "resources/list",
+        "resources/templates/list",
+        "resources/read",
+        "prompts/list",
+        "prompts/get",
+    ):
+        params = _params(request)
+        try:
+            if method == "resources/list":
+                result = {"resources": _list_resources(store_path, passphrase)}
+            elif method == "resources/templates/list":
+                result = {"resourceTemplates": RESOURCE_TEMPLATES}
+            elif method == "resources/read":
+                result = {"contents": _read_resource(store_path, params.get("uri"), passphrase)}
+            elif method == "prompts/list":
+                result = {"prompts": PROMPTS}
+            else:
+                result = _get_prompt(store_path, params, passphrase)
+        except ResourceNotFoundError as exc:
+            return _error(request_id, -32002, str(exc))
+        except ToolError as exc:
+            return _error(request_id, -32602, str(exc))
+        except (store_mod.EncryptedStoreError, crypto_mod.DecryptionError) as exc:
+            return _error(request_id, -32000, str(exc))
+        return _result(request_id, result)
     return _error(request_id, -32601, f"Method not found: {method}")
 
 
