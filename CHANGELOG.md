@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Consolidate one session's notes with `agent-memory consolidate --session NAME`: decision notes become one consolidated decision note per `policy_key` and `scope`, keeping the latest source's `effective_from` and `valid_until` so `resolve` answers with it, plain notes become one plain consolidated note, the consolidated ids are printed, and the originals are kept unless `--delete-originals` is passed; a missing or empty session exits with code 2 (#152).
 - Explain why a point-in-time decision was chosen, ambiguous, or unavailable with `agent-memory resolve --explain` (#174).
 - Remove named workspaces with `agent-memory workspace remove <name>`, refusing to remove the currently active workspace or an unknown name (#176).
 - Inspect the effective store and session (with source) using `agent-memory config show`, and update `store` or `session` in the config file using `agent-memory config set <key> <value>` (#173).
