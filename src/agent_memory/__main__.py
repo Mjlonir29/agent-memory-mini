@@ -1,4 +1,4 @@
-"""CLI: remember / recall / list / summary / sessions / forget / compact.
+"""CLI: remember / recall / list / summary / sessions / forget / compact / retention.
 
 Usage:
   python -m agent_memory remember "fixed login bug" --tags bug,auth
@@ -14,6 +14,8 @@ Usage:
   python -m agent_memory conflicts login.rate_limit
   python -m agent_memory completion bash > ~/.bash_completion.d/agent-memory
   python -m agent_memory compact --before 2026-01-01
+  python -m agent_memory retention --older-than 180d --dry-run
+  python -m agent_memory retention --older-than 180d --archive
   python -m agent_memory mcp
   python -m agent_memory init --encrypt
   python -m agent_memory encrypt
@@ -53,6 +55,7 @@ from . import gitsync as gitsync_mod
 from . import handoff as handoff_mod
 from . import mcp as mcp_mod
 from . import resolve as resolve_mod
+from . import retention as retention_mod
 from . import search as search_mod
 from . import store as store_mod
 from . import summary as summary_mod
@@ -1232,6 +1235,68 @@ def cmd_compact(args) -> int:
     return 0
 
 
+def cmd_retention(args) -> int:
+    days = store_mod.parse_older_than(args.older_than)
+    if days is None or days < 1:
+        print(
+            "error: --older-than must be a positive number of days followed by d (e.g. 180d)",
+            file=sys.stderr,
+        )
+        return 2
+    if not (args.archive or args.delete or args.dry_run):
+        print("error: retention needs --archive, --delete or --dry-run", file=sys.stderr)
+        return 2
+    # A bare --dry-run previews archiving, the non-destructive action.
+    action = "delete" if args.delete else "archive"
+    store_path = _store_path(args)
+    passphrase = _passphrase_for(store_path)
+    records = store_mod.load_all(store_path, passphrase=passphrase)
+    expired = retention_mod.expired_records(records, days)
+    count = len(expired)
+    noun = "note" if count == 1 else "notes"
+    age = f"{days} {'day' if days == 1 else 'days'}"
+    if args.dry_run:
+        verb = "deleted" if action == "delete" else "archived"
+        print(f"{count} {noun} older than {age} would be {verb}.")
+        return 0
+    if action == "delete" and not args.yes:
+        print(f"Would delete {count} {noun} older than {age}. Re-run with --yes to delete.")
+        return 0
+    if count == 0:
+        print(f"No notes older than {age}.")
+        return 0
+    archive = compact_mod.archive_path(store_path)
+    if action == "archive":
+        if store_mod.is_encrypted(store_path):
+            # The archive file is plain JSONL (the compact format), so
+            # archiving an encrypted store would write its notes out in
+            # the clear. Refuse; --delete still works encrypted.
+            print(
+                "error: cannot archive an encrypted store: the archive file "
+                f"({archive}) is plain JSONL; use --delete, or decrypt the store first",
+                file=sys.stderr,
+            )
+            return 2
+        try:
+            compact_mod.archive_records(archive, expired)
+        except OSError as exc:
+            print(f"error: cannot write archive {archive}: {exc}", file=sys.stderr)
+            return 2
+    # Remove only the expired ids from a fresh read, so a note saved
+    # while retention ran is never lost with the rewrite.
+    expired_ids = {r.get("id") for r in expired}
+    current = store_mod.load_all(store_path, passphrase=passphrase)
+    keep = [r for r in current if r.get("id") not in expired_ids]
+    if len(keep) != len(current):
+        store_mod.write_all(store_path, keep, passphrase=passphrase)
+    _maybe_commit_store(store_path, f"retention {action} {count} {noun} older than {days}d")
+    if action == "archive":
+        print(f"Archived {count} {noun} older than {age} to {archive}.")
+    else:
+        print(f"Deleted {count} {noun} older than {age}.")
+    return 0
+
+
 def cmd_mcp(args) -> int:
     # Stdio is the MCP protocol channel, so the MCP server can never prompt:
     # an encrypted store is unlocked only from AGENT_MEMORY_PASSPHRASE.
@@ -1740,6 +1805,35 @@ def build_parser() -> argparse.ArgumentParser:
         help="Remove the originals from the store after archiving them (default: keep them).",
     )
     p.set_defaults(func=cmd_compact)
+
+    p = sub.add_parser(
+        "retention", help="Archive or delete notes older than a cutoff age (a repeatable policy)."
+    )
+    p.add_argument(
+        "--older-than",
+        required=True,
+        metavar="Nd",
+        help="Expire notes older than this many days, e.g. 180d.",
+    )
+    action = p.add_mutually_exclusive_group()
+    action.add_argument(
+        "--archive",
+        action="store_true",
+        help="Move expired notes to the archive file next to the store and remove them.",
+    )
+    action.add_argument(
+        "--delete",
+        action="store_true",
+        help="Delete expired notes (preview only, unless --yes is given).",
+    )
+    p.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Print how many notes would expire, without changing anything "
+        "(previews --archive unless --delete is given).",
+    )
+    p.add_argument("--yes", action="store_true", help="Confirm deletion with --delete.")
+    p.set_defaults(func=cmd_retention)
 
     p = sub.add_parser("mcp", help="Serve the store as an MCP server on stdio.")
     p.set_defaults(func=cmd_mcp)

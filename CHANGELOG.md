@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Expire old notes by age with `agent-memory retention --older-than 180d`: `--dry-run` prints how many notes would expire and changes nothing, `--archive` moves them to the archive file next to the store (the same file and format as `compact`) and removes them from the store, and `--delete` removes them only with `--yes` (without it, the count is previewed). A decision note whose `valid_until` is still in the future is never expired. `--archive` refuses on an encrypted store, because the archive file is plain JSONL (#155).
 - Explain why a point-in-time decision was chosen, ambiguous, or unavailable with `agent-memory resolve --explain` (#174).
 - Remove named workspaces with `agent-memory workspace remove <name>`, refusing to remove the currently active workspace or an unknown name (#176).
 - Inspect the effective store and session (with source) using `agent-memory config show`, and update `store` or `session` in the config file using `agent-memory config set <key> <value>` (#173).

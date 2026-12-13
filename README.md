@@ -200,6 +200,18 @@ python -m agent_memory compact --before 2026-01-01
 # One summary note per tag instead, and remove the originals from the store
 python -m agent_memory compact --before 2026-01-01 --group-by tag --delete-originals
 
+# Preview a retention policy: how many notes are older than 180 days
+# (changes nothing; a bare --dry-run previews archiving)
+python -m agent_memory retention --older-than 180d --dry-run
+# 42 notes older than 180 days would be archived.
+
+# Move those notes to the archive file and remove them from the store
+python -m agent_memory retention --older-than 180d --archive
+
+# Or delete them instead: preview first, then confirm with --yes
+python -m agent_memory retention --older-than 180d --delete
+python -m agent_memory retention --older-than 180d --delete --yes
+
 # Record a decision with when it was received and when it takes effect
 python -m agent_memory remember "5" --policy-key login.rate_limit --scope all
 python -m agent_memory remember "3" --policy-key login.rate_limit --scope mobile \
@@ -366,6 +378,8 @@ It uses the same store as the CLI: pass `--store PATH` before `tui`, or set `AGE
 
 **Compact.** `compact --before DATE` summarises notes dated strictly before the date (a note dated on the date itself is kept) into one extractive summary note per session, or per tag with `--group-by tag`. Each summary note lists the note texts it covers and records their ids in its text and in a `compacted_from` field, and it carries the `compacted` tag. The originals are copied to an archive file next to the store (`memory.archive.jsonl` for the default store) and stay in the live store unless `--delete-originals` is passed, so nothing is lost either way. `--dry-run` prints what would be compacted and changes nothing.
 
+**Retention.** `retention --older-than Nd` is the repeatable age policy to run on a schedule (for example from cron), where `compact` is a one-off manual command. A note expires when its `timestamp` is strictly older than N days, so a note exactly N days old is kept; `--older-than` must be a positive number of days, like `180d`. `--dry-run` prints how many notes would expire and changes nothing (on its own it previews archiving; add `--delete` to preview deletion). `--archive` moves the expired notes to the same archive file `compact` uses (`memory.archive.jsonl` for the default store, same JSONL format, notes already archived are not duplicated) and removes them from the store. `--delete` removes them without archiving, and only with confirmation: without `--yes` it previews the count and changes nothing. A decision note whose `valid_until` is still in the future is never expired, however old it is, and neither is a note whose `timestamp` or `valid_until` cannot be parsed. One exception: `--archive` refuses on an encrypted store, because the archive file is plain JSONL and archiving would write the notes out in the clear; `--dry-run` and `--delete` work on an encrypted store as usual.
+
 **Resolve.** `resolve <policy_key>` answers "what did we know on this date, for this app, at that time?" A decision note carries `recorded_at` (set automatically when the note is stored, never changed by `remember --date`), `effective_from` (when it takes effect, defaults to `recorded_at`), an optional `valid_until`, a `scope` (`mobile`, `web`, or `all`), and an optional `supersedes` id. `resolve` only trusts notes with these fields, picks the applicable note with the latest `effective_from`, and returns its text plus `source_id`. `--as-of` limits the evidence to what was recorded by that time. If two applicable notes conflict it returns `ambiguous` with both notes; if none applies it returns `insufficient_evidence`.
 
 ## Encryption
@@ -420,7 +434,7 @@ tests/              pytest: store, crypto, search, CLI subprocess, MCP client
 src/agent_memory/   package: store (JSONL), search (keyword), summary (counts),
                 resolve (decisions), gitsync (git sync), mcp (MCP server), CLI
 tests/              pytest: store, search, resolve, CLI subprocess, MCP client, git sync
-src/agent_memory/   package: store (JSONL), search (keyword), summary (counts), compact, handoff (brief),, tui (curses UI), CLI
+src/agent_memory/   package: store (JSONL), search (keyword), summary (counts), compact, retention, handoff (brief),, tui (curses UI), CLI
 tests/              pytest: store, search, CLI subprocess
 ```
 
