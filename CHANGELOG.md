@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Expose MCP resources and a prompt from `agent-memory mcp`: `memory://notes`, `memory://sessions`, `memory://tags` and `memory://note/<id>` (unknown ids return an MCP error), plus a `handoff` prompt with an optional `session` argument that returns the same brief as `export --format handoff` (#154).
 - Explain why a point-in-time decision was chosen, ambiguous, or unavailable with `agent-memory resolve --explain` (#174).
 - Remove named workspaces with `agent-memory workspace remove <name>`, refusing to remove the currently active workspace or an unknown name (#176).
 - Inspect the effective store and session (with source) using `agent-memory config show`, and update `store` or `session` in the config file using `agent-memory config set <key> <value>` (#173).
