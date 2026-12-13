@@ -47,6 +47,18 @@ python -m agent_memory backups
 python -m agent_memory backups --clean --older-than 30d
 python -m agent_memory backups --clean --older-than 30d --yes
 
+# Restore the store from a backup file. The backup is validated first and
+# a corrupt file is refused; without --yes a terminal asks for confirmation
+# (a non-terminal run only previews), and the current store is backed up
+# first so the restore can itself be undone
+python -m agent_memory restore backup-2026-12-05T120000.jsonl
+python -m agent_memory restore backup-2026-12-05T120000.jsonl --yes
+# Current store backed up to backup-2026-12-05T124500.jsonl
+# Restored 128 notes from backup-2026-12-05T120000.jsonl
+
+# Restore into a different store instead (--store goes before the command)
+python -m agent_memory --store other/memory.jsonl restore backup-2026-12-05T120000.jsonl --yes
+
 # Validate every line in the store file and report any corrupt records
 python -m agent_memory doctor
 
@@ -98,6 +110,15 @@ python -m agent_memory list --reverse   # oldest first
 python -m agent_memory sessions
 python -m agent_memory sessions --sort count   # most notes first, ties by name
 python -m agent_memory sessions --sort name    # alphabetical
+
+# Prune stale sessions: preview first, then confirm with --yes
+# (without --yes nothing is deleted; the config file session is never pruned)
+python -m agent_memory sessions prune --older-than 30d --dry-run
+python -m agent_memory sessions prune --older-than 30d --yes
+# Sessions are derived from notes, so a session with zero notes does not
+# normally exist; --empty only ever matches such a session and never
+# touches a session that still has notes
+python -m agent_memory sessions prune --empty --dry-run
 
 # Count notes, or only recent ones in one session or tag
 python -m agent_memory count
@@ -202,6 +223,22 @@ python -m agent_memory compact --before 2026-01-01
 # One summary note per tag instead, and remove the originals from the store
 python -m agent_memory compact --before 2026-01-01 --group-by tag --delete-originals
 
+# Consolidate one session's notes into decision note(s), printing their ids;
+# the originals stay in the store unless --delete-originals is passed
+python -m agent_memory consolidate --session auth-rework
+python -m agent_memory consolidate --session auth-rework --delete-originals
+# Preview a retention policy: how many notes are older than 180 days
+# (changes nothing; a bare --dry-run previews archiving)
+python -m agent_memory retention --older-than 180d --dry-run
+# 42 notes older than 180 days would be archived.
+
+# Move those notes to the archive file and remove them from the store
+python -m agent_memory retention --older-than 180d --archive
+
+# Or delete them instead: preview first, then confirm with --yes
+python -m agent_memory retention --older-than 180d --delete
+python -m agent_memory retention --older-than 180d --delete --yes
+
 # Record a decision with when it was received and when it takes effect
 python -m agent_memory remember "5" --policy-key login.rate_limit --scope all
 python -m agent_memory remember "3" --policy-key login.rate_limit --scope mobile \
@@ -236,9 +273,13 @@ Expose the store to MCP clients (Claude Code and others) as tools, so an agent c
 ```bash
 agent-memory mcp
 # JSON-RPC 2.0 on stdio; tools: remember, recall, resolve, list, summary
+# resources: memory://notes, memory://sessions, memory://tags, memory://note/<id>
+# prompts: handoff (optional session argument)
 ```
 
 Point the client at `agent-memory mcp` (or `python -m agent_memory mcp`). It uses the same store as the CLI: pass `--store PATH` before `mcp`, set `AGENT_MEMORY_STORE`, or switch workspace with `workspace use`. Each tool mirrors its CLI command and returns the same JSON. Stdlib only, no new dependency. MCP is an open standard, so any MCP client works, not just Claude:
+
+The server also exposes resources and a prompt, for clients that prefer to attach context instead of calling a tool. `resources/list` offers `memory://notes` (all notes as a JSON array), `memory://sessions` and `memory://tags` (note counts by session and by tag, as JSON objects), plus one `memory://note/<id>` resource per note; `resources/templates/list` advertises the `memory://note/{id}` template, and reading a note id (or unique prefix) returns that one note as JSON. Reading an unknown note or resource URI returns an MCP error (code -32002) instead of an empty result. `prompts/list` offers one prompt, `handoff`, with an optional `session` argument; `prompts/get` for it returns the same markdown brief as `export --format handoff` (last 7 days), narrowed to that session when one is given.
 
 ```bash
 # Claude Code
@@ -366,7 +407,11 @@ It uses the same store as the CLI: pass `--store PATH` before `tui`, or set `AGE
 
 **Summary.** Counts by tag, by session and by UTC day for the last N days (default 7), plus the 5 newest notes. It never invents content. With `--format markdown` the same counts print as Markdown headings and bullet lists instead of JSON.
 
-**Compact.** `compact --before DATE` summarises notes dated strictly before the date (a note dated on the date itself is kept) into one extractive summary note per session, or per tag with `--group-by tag`. Each summary note lists the note texts it covers and records their ids in its text and in a `compacted_from` field, and it carries the `compacted` tag. The originals are copied to an archive file next to the store (`memory.archive.jsonl` for the default store) and stay in the live store unless `--delete-originals` is passed, so nothing is lost either way. `--dry-run` prints what would be compacted and changes nothing.
+**Compact.** `compact --before DATE` summarises notes dated strictly before the date (a note dated on the date itself is kept) into one extractive summary note per session, or per tag with `--group-by tag`. Each summary note lists the note texts it covers and records their ids in its text and in a `compacted_from` field, and it carries the `compacted` tag. The originals are copied to an archive file next to the store (`memory.archive.jsonl` for the default store) and stay in the live store unless `--delete-originals` is passed, so nothing is lost either way. `--dry-run` prints what would be compacted and changes nothing: alongside the per-group breakdown, the JSON report carries a flat `would_archive_count` and `would_archive_ids` for every original that would be archived, plus `would_delete_originals`, `would_delete_originals_count` and `would_delete_originals_ids` previewing the removal when `--delete-originals` is also passed (all empty or false without it, and when nothing matches). A note in several tag groups is still counted once in these flat lists, and `archived` stays 0 because nothing was written.
+
+**Retention.** `retention --older-than Nd` is the repeatable age policy to run on a schedule (for example from cron), where `compact` is a one-off manual command. A note expires when its `timestamp` is strictly older than N days, so a note exactly N days old is kept; `--older-than` must be a positive number of days, like `180d`. `--dry-run` prints how many notes would expire and changes nothing (on its own it previews archiving; add `--delete` to preview deletion). `--archive` moves the expired notes to the same archive file `compact` uses (`memory.archive.jsonl` for the default store, same JSONL format, notes already archived are not duplicated) and removes them from the store. `--delete` removes them without archiving, and only with confirmation: without `--yes` it previews the count and changes nothing. A decision note whose `valid_until` is still in the future is never expired, however old it is, and neither is a note whose `timestamp` or `valid_until` cannot be parsed. One exception: `--archive` refuses on an encrypted store, because the archive file is plain JSONL and archiving would write the notes out in the clear; `--dry-run` and `--delete` work on an encrypted store as usual.
+
+**Consolidate.** `consolidate --session NAME` folds one session's notes into durable consolidated notes and prints their ids as JSON (`consolidated_ids`, with the source ids for each). Decision notes are grouped by `policy_key` and `scope`: each group becomes one consolidated decision note keeping that `policy_key` and `scope`, the latest source's `effective_from` and `valid_until`, and superseding that latest source, so `resolve` answers with the consolidated note from that effective date on. Plain notes without decision fields become one plain consolidated note for the session, with no policy key invented for them. Every consolidated note lists the source texts and ids, records them in a `consolidated_from` field, and carries the `consolidated` tag plus the sources' tags. The originals stay in the store unless `--delete-originals` is passed. A missing or empty session (or a session holding only consolidated notes) prints a clear error and exits with code 2, and re-running the command reuses the consolidated notes it already wrote instead of duplicating them.
 
 **Resolve.** `resolve <policy_key>` answers "what did we know on this date, for this app, at that time?" A decision note carries `recorded_at` (set automatically when the note is stored, never changed by `remember --date`), `effective_from` (when it takes effect, defaults to `recorded_at`), an optional `valid_until`, a `scope` (`mobile`, `web`, or `all`), and an optional `supersedes` id. `resolve` only trusts notes with these fields, picks the applicable note with the latest `effective_from`, and returns its text plus `source_id`. `--as-of` limits the evidence to what was recorded by that time. If two applicable notes conflict it returns `ambiguous` with both notes; if none applies it returns `insufficient_evidence`.
 
@@ -382,6 +427,16 @@ agent-memory recall "login"
 ```
 
 `encrypt` encrypts an existing plain store in place, and `decrypt` reverses it. Every command that reads or writes an encrypted store unlocks it the same way. For scripts, MCP clients and other non-interactive use, set `AGENT_MEMORY_PASSPHRASE` instead of prompting; the MCP server can only use that variable, because stdio is its protocol channel and it can never prompt. A wrong passphrase errors with exit code 2 and never changes the file. There is no passphrase recovery: lose it and the notes are unreadable.
+
+Rotate the passphrase after a leak or a shared-secret change, without decrypting by hand:
+
+```bash
+agent-memory encrypt --change-passphrase
+# prompts for the current passphrase, then the new one twice
+# Passphrase changed.
+```
+
+The current passphrase is verified before the new one is asked for, so a wrong current passphrase exits with code 2 and leaves the store untouched. Afterwards the new passphrase unlocks the store and the old one no longer works; the notes themselves are unchanged. For non-interactive rotation, set `AGENT_MEMORY_PASSPHRASE` to the current passphrase and `AGENT_MEMORY_NEW_PASSPHRASE` to the new one. Either variable can be set on its own, and the missing passphrase is then prompted for. Running it on a plain store errors with exit code 2: encrypt the store first.
 
 How it works, in brief: PBKDF2-HMAC-SHA256 with 600,000 iterations derives separate encryption and authentication keys from the passphrase and a random salt; the notes are encrypted with HMAC-SHA256 in counter mode under a fresh random nonce, and authenticated with encrypt-then-MAC, verified before any decryption. This is a documented standard-library construction, not AES: Python's standard library has no AES, and this project has no runtime dependencies. See `src/agent_memory/crypto.py` for the construction and its limits, and [STORE.md](STORE.md) for the encrypted file format.
 
@@ -422,7 +477,7 @@ tests/              pytest: store, crypto, search, CLI subprocess, MCP client
 src/agent_memory/   package: store (JSONL), search (keyword), summary (counts),
                 resolve (decisions), gitsync (git sync), mcp (MCP server), CLI
 tests/              pytest: store, search, resolve, CLI subprocess, MCP client, git sync
-src/agent_memory/   package: store (JSONL), search (keyword), summary (counts), compact, handoff (brief),, tui (curses UI), CLI
+src/agent_memory/   package: store (JSONL), search (keyword), summary (counts), compact, retention, handoff (brief),, tui (curses UI), CLI
 tests/              pytest: store, search, CLI subprocess
 ```
 
