@@ -17,6 +17,7 @@ Usage:
   python -m agent_memory mcp
   python -m agent_memory init --encrypt
   python -m agent_memory encrypt
+  python -m agent_memory encrypt --change-passphrase
   python -m agent_memory decrypt
 
 Store: JSONL, default .agent-memory/memory.jsonl in the current directory.
@@ -61,6 +62,7 @@ from . import workspaces as workspaces_mod
 
 DEFAULT_STORE = Path(".agent-memory") / "memory.jsonl"
 PASSPHRASE_ENV = "AGENT_MEMORY_PASSPHRASE"
+NEW_PASSPHRASE_ENV = "AGENT_MEMORY_NEW_PASSPHRASE"
 CONFIG_ENV_VAR = "AGENT_MEMORY_CONFIG"
 LOCAL_CONFIG_FILE = Path(".agent-memory") / "config.json"
 
@@ -122,9 +124,9 @@ class _NeedsExit(Exception):
         self.code = code
 
 
-def _env_passphrase() -> str | None:
-    """Passphrase from the environment, or None when it is not set."""
-    value = os.environ.get(PASSPHRASE_ENV, "")
+def _env_passphrase(env_name: str = PASSPHRASE_ENV) -> str | None:
+    """Passphrase from *env_name*, or None when it is not set (or empty)."""
+    value = os.environ.get(env_name, "")
     return value if value else None
 
 
@@ -142,19 +144,21 @@ def _prompt_passphrase(prompt: str) -> str | None:
         return None
 
 
-def _passphrase_for(store_path: Path) -> str | None:
+def _passphrase_for(
+    store_path: Path, prompt: str = "Passphrase for the encrypted store: "
+) -> str | None:
     """Passphrase to unlock *store_path*, or None for a plain store.
 
     An encrypted store uses AGENT_MEMORY_PASSPHRASE when set, else prompts
-    on a terminal. When neither is available, prints an error and raises
-    _NeedsExit.
+    on a terminal with *prompt*. When neither is available, prints an
+    error and raises _NeedsExit.
     """
     if not store_mod.is_encrypted(store_path):
         return None
     env = _env_passphrase()
     if env is not None:
         return env
-    value = _prompt_passphrase("Passphrase for the encrypted store: ")
+    value = _prompt_passphrase(prompt)
     if value is None:
         print(
             "error: store is encrypted; set AGENT_MEMORY_PASSPHRASE or run in a terminal",
@@ -167,20 +171,22 @@ def _passphrase_for(store_path: Path) -> str | None:
     return value
 
 
-def _new_passphrase() -> str:
-    """Passphrase for a store being encrypted now.
+def _new_passphrase(env_name: str = PASSPHRASE_ENV) -> str:
+    """Passphrase for a store being encrypted (or re-encrypted) now.
 
-    AGENT_MEMORY_PASSPHRASE when set, else prompt twice on a terminal and
-    require the two entries to match. Prints an error and raises _NeedsExit
-    when neither is available, the passphrase is empty, or the entries differ.
+    *env_name* when set, else prompt twice on a terminal and require the
+    two entries to match. Prints an error and raises _NeedsExit when
+    neither is available, the passphrase is empty, or the entries differ.
+    Rotation passes AGENT_MEMORY_NEW_PASSPHRASE, so the current passphrase
+    in AGENT_MEMORY_PASSPHRASE is never mistaken for the new one.
     """
-    env = _env_passphrase()
+    env = _env_passphrase(env_name)
     if env is not None:
         return env
     first = _prompt_passphrase("New passphrase for the store: ")
     if first is None:
         print(
-            "error: set AGENT_MEMORY_PASSPHRASE or run in a terminal to choose a passphrase",
+            f"error: set {env_name} or run in a terminal to choose a passphrase",
             file=sys.stderr,
         )
         raise _NeedsExit(2)
@@ -487,12 +493,41 @@ def cmd_init(args) -> int:
 
 def cmd_encrypt(args) -> int:
     store_path = _store_path(args)
+    if getattr(args, "change_passphrase", False):
+        return _cmd_change_passphrase(store_path)
     if store_mod.is_encrypted(store_path):
         print(f"error: store is already encrypted at {store_path}", file=sys.stderr)
         return 2
     passphrase = _new_passphrase()
     store_mod.encrypt_store(store_path, passphrase)
     print(f"Store encrypted at {store_path}")
+    return 0
+
+
+def _cmd_change_passphrase(store_path: Path) -> int:
+    """Rotate the passphrase of an encrypted store (`encrypt --change-passphrase`).
+
+    The current passphrase comes from AGENT_MEMORY_PASSPHRASE or a prompt
+    and is verified before the new one is asked for, so a wrong current
+    passphrase exits non-zero without prompting further and without
+    touching the store. The new passphrase comes from
+    AGENT_MEMORY_NEW_PASSPHRASE or two matching prompts. Verification
+    runs again under the store lock inside change_passphrase, so a
+    concurrent rotation cannot be overwritten with a stale unlock.
+    """
+    if not store_mod.is_encrypted(store_path):
+        print(f"error: store is not encrypted at {store_path}", file=sys.stderr)
+        return 2
+    current = _passphrase_for(store_path, prompt="Current passphrase: ")
+    # The store is encrypted, so a passphrase was resolved above.
+    assert current is not None
+    # Verify first: a wrong current passphrase raises DecryptionError
+    # here, which main() reports with exit code 2, before any prompt
+    # for the new passphrase and before anything is written.
+    store_mod.load_all(store_path, passphrase=current)
+    new = _new_passphrase(NEW_PASSPHRASE_ENV)
+    store_mod.change_passphrase(store_path, current, new)
+    print("Passphrase changed.")
     return 0
 
 
@@ -1458,6 +1493,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_init)
 
     p = sub.add_parser("encrypt", help="Encrypt a plain store with a passphrase.")
+    p.add_argument(
+        "--change-passphrase",
+        action="store_true",
+        help="Rotate the passphrase of an already encrypted store: prompt for "
+        "the current passphrase, then the new one twice (or set "
+        "AGENT_MEMORY_PASSPHRASE and AGENT_MEMORY_NEW_PASSPHRASE).",
+    )
     p.set_defaults(func=cmd_encrypt)
 
     p = sub.add_parser("decrypt", help="Decrypt an encrypted store back to plain JSONL.")

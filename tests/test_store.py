@@ -254,6 +254,49 @@ def test_decrypt_store_wrong_passphrase_leaves_file_unchanged(tmp_path, fast_kdf
     assert store_mod.is_encrypted(p)
 
 
+def test_change_passphrase_rotates_and_preserves_records(tmp_path, fast_kdf):
+    p = tmp_path / "memory.jsonl"
+    store_mod.append(p, "fixed login bug", tags=["bug"])
+    store_mod.append(p, "second note")
+    store_mod.encrypt_store(p, PASS)
+    before = p.read_bytes()
+    store_mod.change_passphrase(p, PASS, "a brand new passphrase")
+    assert store_mod.is_encrypted(p)
+    assert p.read_bytes() != before
+    assert "fixed login bug" not in p.read_text(encoding="utf-8")
+    assert [r["text"] for r in store_mod.load_all(p, passphrase="a brand new passphrase")] == [
+        "fixed login bug",
+        "second note",
+    ]
+    with pytest.raises(store_mod.crypto_mod.DecryptionError):
+        store_mod.load_all(p, passphrase=PASS)
+
+
+def test_change_passphrase_wrong_current_leaves_file_unchanged(tmp_path, fast_kdf):
+    p = tmp_path / "memory.jsonl"
+    store_mod.append(p, "fixed login bug")
+    store_mod.encrypt_store(p, PASS)
+    before = p.read_bytes()
+    with pytest.raises(store_mod.crypto_mod.DecryptionError):
+        store_mod.change_passphrase(p, "wrong passphrase", "a brand new passphrase")
+    assert p.read_bytes() == before
+    assert [r["text"] for r in store_mod.load_all(p, passphrase=PASS)] == ["fixed login bug"]
+
+
+def test_change_passphrase_plain_store_and_empty_new_raise(tmp_path, fast_kdf):
+    p = tmp_path / "memory.jsonl"
+    store_mod.append(p, "fixed login bug")
+    before = p.read_bytes()
+    with pytest.raises(ValueError, match="not encrypted"):
+        store_mod.change_passphrase(p, PASS, "a brand new passphrase")
+    assert p.read_bytes() == before
+    store_mod.encrypt_store(p, PASS)
+    before = p.read_bytes()
+    with pytest.raises(ValueError, match="must not be empty"):
+        store_mod.change_passphrase(p, PASS, "")
+    assert p.read_bytes() == before
+
+
 def test_encrypt_missing_file_creates_encrypted_empty_store(tmp_path, fast_kdf):
     p = tmp_path / "memory.jsonl"
     store_mod.encrypt_store(p, PASS)

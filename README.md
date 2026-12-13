@@ -381,6 +381,16 @@ agent-memory recall "login"
 
 `encrypt` encrypts an existing plain store in place, and `decrypt` reverses it. Every command that reads or writes an encrypted store unlocks it the same way. For scripts, MCP clients and other non-interactive use, set `AGENT_MEMORY_PASSPHRASE` instead of prompting; the MCP server can only use that variable, because stdio is its protocol channel and it can never prompt. A wrong passphrase errors with exit code 2 and never changes the file. There is no passphrase recovery: lose it and the notes are unreadable.
 
+Rotate the passphrase after a leak or a shared-secret change, without decrypting by hand:
+
+```bash
+agent-memory encrypt --change-passphrase
+# prompts for the current passphrase, then the new one twice
+# Passphrase changed.
+```
+
+The current passphrase is verified before the new one is asked for, so a wrong current passphrase exits with code 2 and leaves the store untouched. Afterwards the new passphrase unlocks the store and the old one no longer works; the notes themselves are unchanged. For non-interactive rotation, set `AGENT_MEMORY_PASSPHRASE` to the current passphrase and `AGENT_MEMORY_NEW_PASSPHRASE` to the new one. Either variable can be set on its own, and the missing passphrase is then prompted for. Running it on a plain store errors with exit code 2: encrypt the store first.
+
 How it works, in brief: PBKDF2-HMAC-SHA256 with 600,000 iterations derives separate encryption and authentication keys from the passphrase and a random salt; the notes are encrypted with HMAC-SHA256 in counter mode under a fresh random nonce, and authenticated with encrypt-then-MAC, verified before any decryption. This is a documented standard-library construction, not AES: Python's standard library has no AES, and this project has no runtime dependencies. See `src/agent_memory/crypto.py` for the construction and its limits, and [STORE.md](STORE.md) for the encrypted file format.
 
 **Concurrent writes.** Two agents (or an agent plus a human) can write to the same store at once: every write takes an exclusive lock on the store file first, so both notes land and no line is half-written. The lock file sits next to the store (`memory.jsonl.lock`) and is left in place after release. A write waits up to 5 seconds for the lock, then fails with a clear error and exit code 2 instead of hanging; set `AGENT_MEMORY_LOCK_TIMEOUT` (seconds) to change the wait. See [STORE.md](STORE.md) for the details.
