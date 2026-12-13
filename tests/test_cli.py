@@ -20,14 +20,18 @@ from agent_memory import __version__
 from agent_memory.__main__ import build_parser
 
 
-def _run(tmp_path, *args, store_path=None, input_text=None):
+def _run(tmp_path, *args, store_path=None, input_text=None, extra_env=None):
     store = store_path or tmp_path / "memory.jsonl"
+    env = dict(os.environ)
+    if extra_env:
+        env.update(extra_env)
     return subprocess.run(
         [sys.executable, "-m", "agent_memory", "--store", str(store), *args],
         capture_output=True,
         text=True,
         cwd=".",
         input=input_text,
+        env=env,
         check=False,
     )
 
@@ -1859,6 +1863,142 @@ def test_cli_sessions_sort_invalid_choice_fails(tmp_path):
     result = _run(tmp_path, "sessions", "--sort", "bogus")
     assert result.returncode == 2
     assert "invalid choice" in result.stderr
+
+
+def _seed_prune_store(tmp_path):
+    """Store with a stale, a fresh and a mixed-age session; returns its path."""
+    now = datetime.now(timezone.utc)
+    rows = [
+        ("old1", "spike-auth", 60),
+        ("old2", "spike-auth", 45),
+        ("new1", "auth", 1),
+        ("mix1", "mixed", 90),
+        ("mix2", "mixed", 2),
+    ]
+    store = tmp_path / "memory.jsonl"
+    store.write_text(
+        "".join(
+            json.dumps(
+                {
+                    "id": record_id,
+                    "timestamp": (now - timedelta(days=age)).isoformat(),
+                    "session": session,
+                    "text": f"note {record_id}",
+                    "tags": [],
+                }
+            )
+            + "\n"
+            for record_id, session, age in rows
+        ),
+        encoding="utf-8",
+    )
+    return store
+
+
+def _prune_env(tmp_path, session=None):
+    config = tmp_path / "config.json"
+    if session is not None:
+        config.write_text(json.dumps({"session": session}), encoding="utf-8")
+    return {"AGENT_MEMORY_CONFIG": str(config)}
+
+
+def test_cli_sessions_prune_dry_run_lists_and_changes_nothing(tmp_path):
+    store = _seed_prune_store(tmp_path)
+    before = store.read_bytes()
+    result = _run(
+        tmp_path,
+        "sessions",
+        "prune",
+        "--older-than",
+        "30d",
+        "--dry-run",
+        extra_env=_prune_env(tmp_path),
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == ("Would delete 1 session: spike-auth (last note 45 days ago).")
+    assert store.read_bytes() == before
+
+
+def test_cli_sessions_prune_requires_yes_confirmation(tmp_path):
+    store = _seed_prune_store(tmp_path)
+    before = store.read_bytes()
+    preview = _run(
+        tmp_path, "sessions", "prune", "--older-than", "30d", extra_env=_prune_env(tmp_path)
+    )
+    assert preview.returncode == 0, preview.stderr
+    assert "Would delete 1 session: spike-auth" in preview.stdout
+    assert "Re-run with --yes to delete." in preview.stdout
+    assert store.read_bytes() == before
+
+    deleted = _run(
+        tmp_path,
+        "sessions",
+        "prune",
+        "--older-than",
+        "30d",
+        "--yes",
+        extra_env=_prune_env(tmp_path),
+    )
+    assert deleted.returncode == 0, deleted.stderr
+    assert deleted.stdout.strip() == "Deleted 1 session: spike-auth."
+    remaining = [json.loads(line) for line in store.read_text(encoding="utf-8").splitlines()]
+    assert [r["id"] for r in remaining] == ["new1", "mix1", "mix2"]
+
+
+def test_cli_sessions_prune_empty_keeps_sessions_with_notes(tmp_path):
+    store = _seed_prune_store(tmp_path)
+    before = store.read_bytes()
+    result = _run(tmp_path, "sessions", "prune", "--empty", "--yes", extra_env=_prune_env(tmp_path))
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "No sessions to prune."
+    assert store.read_bytes() == before
+
+
+def test_cli_sessions_prune_never_prunes_current_session(tmp_path):
+    store = _seed_prune_store(tmp_path)
+    result = _run(
+        tmp_path,
+        "sessions",
+        "prune",
+        "--older-than",
+        "30d",
+        "--yes",
+        extra_env=_prune_env(tmp_path, session="spike-auth"),
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == ("No sessions to prune. Kept current session 'spike-auth'.")
+    assert "spike-auth" in store.read_text(encoding="utf-8")
+
+
+def test_cli_sessions_prune_empty_current_session_is_kept(tmp_path):
+    _seed_prune_store(tmp_path)
+    result = _run(
+        tmp_path,
+        "sessions",
+        "prune",
+        "--empty",
+        "--dry-run",
+        extra_env=_prune_env(tmp_path, session="brand-new"),
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == ("No sessions to prune. Kept current session 'brand-new'.")
+
+
+@pytest.mark.parametrize(
+    ("flags", "message"),
+    [
+        ((), "sessions prune requires --older-than Nd or --empty"),
+        (("--older-than", "30"), "--older-than must be a number of days"),
+        (("--older-than", "1.5d"), "--older-than must be a number of days"),
+        (("--older-than", "0d"), "--older-than must be at least 1d"),
+        (("--older-than", "30d", "--empty"), "not allowed with"),
+    ],
+)
+def test_cli_sessions_prune_rejects_invalid_options(tmp_path, flags, message):
+    _seed_prune_store(tmp_path)
+    result = _run(tmp_path, "sessions", "prune", *flags, extra_env=_prune_env(tmp_path))
+    assert result.returncode == 2
+    assert message in result.stderr
 
 
 def test_cli_tags_lists_most_used_first(tmp_path):

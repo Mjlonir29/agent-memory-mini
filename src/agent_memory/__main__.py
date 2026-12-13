@@ -7,6 +7,7 @@ Usage:
   python -m agent_memory summary --days 7
   python -m agent_memory count
   python -m agent_memory sessions
+  python -m agent_memory sessions prune --older-than 30d --dry-run
   python -m agent_memory import notes.jsonl
   python -m agent_memory restore backup-2026-12-05T120000.jsonl --yes
   python -m agent_memory forget a1b2c3d4
@@ -697,6 +698,75 @@ def cmd_sessions(args) -> int:
     elif args.sort == "name":
         counts = dict(sorted(counts.items(), key=lambda item: item[0]))
     _print_json(counts)
+    return 0
+
+
+def cmd_sessions_prune(args) -> int:
+    """Delete empty or stale sessions, previewing unless --yes is given.
+
+    Like forget and backups --clean, nothing is deleted without --yes:
+    --dry-run (or omitting --yes) only lists what would go. The session
+    named in the config file, if any, is the current session and is
+    never pruned.
+    """
+    if getattr(args, "sort", None):
+        print("error: --sort cannot be used with sessions prune", file=sys.stderr)
+        return 2
+    days = None
+    if args.older_than is not None:
+        days = store_mod.parse_older_than(args.older_than)
+        if days is None:
+            print(
+                "error: --older-than must be a number of days followed by d (e.g. 30d)",
+                file=sys.stderr,
+            )
+            return 2
+        if days < 1:
+            print("error: --older-than must be at least 1d", file=sys.stderr)
+            return 2
+    elif not args.empty:
+        print(
+            "error: sessions prune requires --older-than Nd or --empty",
+            file=sys.stderr,
+        )
+        return 2
+    store_path = _store_path(args)
+    passphrase = _passphrase_for(store_path)
+    records = store_mod.load_all(store_path, passphrase=passphrase)
+    current = load_config_file().get("session")
+    now = datetime.now(timezone.utc)
+    candidates, protected = summary_mod.session_prune_candidates(
+        records,
+        older_than_days=days,
+        empty=args.empty,
+        current_session=current,
+        known_sessions=[current] if current else [],
+        now=now,
+    )
+    kept = f" Kept current session {protected!r}." if protected else ""
+    if not candidates:
+        print(f"No sessions to prune.{kept}")
+        return 0
+    noun = "session" if len(candidates) == 1 else "sessions"
+    if args.dry_run or not args.yes:
+        described = []
+        for candidate in candidates:
+            if candidate["count"] == 0:
+                described.append(f"{candidate['session']} (empty)")
+            else:
+                age = (now - candidate["newest"]).days
+                age_noun = "day" if age == 1 else "days"
+                described.append(f"{candidate['session']} (last note {age} {age_noun} ago)")
+        hint = "" if args.dry_run else " Re-run with --yes to delete."
+        print(f"Would delete {len(candidates)} {noun}: {', '.join(described)}.{hint}{kept}")
+        return 0
+    doomed = {candidate["session"] for candidate in candidates}
+    keep = [r for r in records if summary_mod.record_session(r) not in doomed]
+    if len(keep) != len(records):
+        store_mod.write_all(store_path, keep, passphrase=passphrase)
+        _maybe_commit_store(store_path, f"sessions prune: delete {', '.join(sorted(doomed))}")
+    names = ", ".join(candidate["session"] for candidate in candidates)
+    print(f"Deleted {len(candidates)} {noun}: {names}.{kept}")
     return 0
 
 
@@ -1769,6 +1839,27 @@ def build_parser() -> argparse.ArgumentParser:
         help="Order sessions by count (highest first) or name.",
     )
     p.set_defaults(func=cmd_sessions)
+    sess = p.add_subparsers(dest="sessions_command")
+    sp = sess.add_parser("prune", help="Delete empty or stale sessions.")
+    selector = sp.add_mutually_exclusive_group()
+    selector.add_argument(
+        "--older-than",
+        metavar="Nd",
+        default=None,
+        help="Delete sessions whose newest note is older than N days (e.g. 30d).",
+    )
+    selector.add_argument(
+        "--empty",
+        action="store_true",
+        help="Delete only sessions with zero notes.",
+    )
+    sp.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="List the sessions that would be deleted, without changing anything.",
+    )
+    sp.add_argument("--yes", action="store_true", help="Confirm deletion without prompting.")
+    sp.set_defaults(func=cmd_sessions_prune)
 
     p = sub.add_parser("tags", help="List tags and their note counts.")
     p.add_argument(
