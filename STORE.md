@@ -102,6 +102,8 @@ Reads (`recall`, `list`, `summary`, `resolve`) never take the lock.
 
 An encrypted store needs its passphrase for every command: `AGENT_MEMORY_PASSPHRASE` when set, else an interactive prompt. Without either, commands fail with exit code 2. A plain store never asks for a passphrase, and no command silently changes a store from encrypted to plain or back: writing an encrypted store without a passphrase is refused, and encrypting or decrypting is only done by `init --encrypt`, `encrypt` or `decrypt`.
 
+`encrypt --change-passphrase` rotates the passphrase: the current passphrase (`AGENT_MEMORY_PASSPHRASE` or a prompt) is verified first, then the new one (`AGENT_MEMORY_NEW_PASSPHRASE` or two matching prompts) re-encrypts the same records under a fresh salt and nonce, under the store lock. A wrong current passphrase fails with exit code 2 before anything is written, so the file is left untouched and the old passphrase still unlocks it.
+
 ## Hand-editing
 
 Only hand-edit a plain JSONL store, not an encrypted store. Keep these rules so the file stays readable by the tool:

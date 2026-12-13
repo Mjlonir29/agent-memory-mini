@@ -126,9 +126,7 @@ def session_prune_candidates(
         if current_session is not None and name == current_session:
             protected = name
             continue
-        candidates.append(
-            {"session": name, "count": entry["count"], "newest": entry["newest"]}
-        )
+        candidates.append({"session": name, "count": entry["count"], "newest": entry["newest"]})
     return candidates, protected
 
 

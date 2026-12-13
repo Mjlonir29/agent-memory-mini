@@ -1735,9 +1735,7 @@ def test_cli_sessions_prune_dry_run_lists_and_changes_nothing(tmp_path):
         extra_env=_prune_env(tmp_path),
     )
     assert result.returncode == 0, result.stderr
-    assert result.stdout.strip() == (
-        "Would delete 1 session: spike-auth (last note 45 days ago)."
-    )
+    assert result.stdout.strip() == ("Would delete 1 session: spike-auth (last note 45 days ago).")
     assert store.read_bytes() == before
 
 
@@ -1770,9 +1768,7 @@ def test_cli_sessions_prune_requires_yes_confirmation(tmp_path):
 def test_cli_sessions_prune_empty_keeps_sessions_with_notes(tmp_path):
     store = _seed_prune_store(tmp_path)
     before = store.read_bytes()
-    result = _run(
-        tmp_path, "sessions", "prune", "--empty", "--yes", extra_env=_prune_env(tmp_path)
-    )
+    result = _run(tmp_path, "sessions", "prune", "--empty", "--yes", extra_env=_prune_env(tmp_path))
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == "No sessions to prune."
     assert store.read_bytes() == before
@@ -1790,9 +1786,7 @@ def test_cli_sessions_prune_never_prunes_current_session(tmp_path):
         extra_env=_prune_env(tmp_path, session="spike-auth"),
     )
     assert result.returncode == 0, result.stderr
-    assert result.stdout.strip() == (
-        "No sessions to prune. Kept current session 'spike-auth'."
-    )
+    assert result.stdout.strip() == ("No sessions to prune. Kept current session 'spike-auth'.")
     assert "spike-auth" in store.read_text(encoding="utf-8")
 
 
@@ -1807,9 +1801,7 @@ def test_cli_sessions_prune_empty_current_session_is_kept(tmp_path):
         extra_env=_prune_env(tmp_path, session="brand-new"),
     )
     assert result.returncode == 0, result.stderr
-    assert result.stdout.strip() == (
-        "No sessions to prune. Kept current session 'brand-new'."
-    )
+    assert result.stdout.strip() == ("No sessions to prune. Kept current session 'brand-new'.")
 
 
 @pytest.mark.parametrize(
@@ -1824,9 +1816,7 @@ def test_cli_sessions_prune_empty_current_session_is_kept(tmp_path):
 )
 def test_cli_sessions_prune_rejects_invalid_options(tmp_path, flags, message):
     _seed_prune_store(tmp_path)
-    result = _run(
-        tmp_path, "sessions", "prune", *flags, extra_env=_prune_env(tmp_path)
-    )
+    result = _run(tmp_path, "sessions", "prune", *flags, extra_env=_prune_env(tmp_path))
     assert result.returncode == 2
     assert message in result.stderr
 
@@ -2700,6 +2690,74 @@ def test_cli_init_force_yes_encrypt_on_plain_store(tmp_path, monkeypatch):
     result = _run(tmp_path, "count", input_text="")
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout) == {"count": 0}
+
+
+NEW_ENCRYPT_PASS = "a brand new passphrase"
+
+
+def test_cli_encrypt_change_passphrase_via_env(tmp_path, monkeypatch):
+    store = _encrypted_store(tmp_path, monkeypatch)
+    before = store.read_bytes()
+    monkeypatch.setenv("AGENT_MEMORY_NEW_PASSPHRASE", NEW_ENCRYPT_PASS)
+    result = _run(tmp_path, "encrypt", "--change-passphrase", input_text="")
+    assert result.returncode == 0, result.stderr
+    assert "Passphrase changed." in result.stdout
+    raw = store.read_text(encoding="utf-8")
+    assert "agent-memory-encrypted-v1" in raw
+    assert "fixed login bug" not in raw
+    assert store.read_bytes() != before
+    # The new passphrase unlocks the store afterwards.
+    monkeypatch.delenv("AGENT_MEMORY_NEW_PASSPHRASE")
+    monkeypatch.setenv("AGENT_MEMORY_PASSPHRASE", NEW_ENCRYPT_PASS)
+    result = _run(tmp_path, "recall", "login", input_text="")
+    assert result.returncode == 0, result.stderr
+    assert [r["text"] for r in json.loads(result.stdout)] == ["fixed login bug"]
+    # The old passphrase no longer works and changes nothing.
+    after_rotation = store.read_bytes()
+    monkeypatch.setenv("AGENT_MEMORY_PASSPHRASE", ENCRYPT_PASS)
+    result = _run(tmp_path, "recall", "login", input_text="")
+    assert result.returncode == 2
+    assert "wrong passphrase" in result.stderr
+    assert store.read_bytes() == after_rotation
+
+
+def test_cli_encrypt_change_passphrase_wrong_current_untouched(tmp_path, monkeypatch):
+    store = _encrypted_store(tmp_path, monkeypatch)
+    before = store.read_bytes()
+    monkeypatch.setenv("AGENT_MEMORY_PASSPHRASE", "wrong passphrase")
+    monkeypatch.setenv("AGENT_MEMORY_NEW_PASSPHRASE", NEW_ENCRYPT_PASS)
+    result = _run(tmp_path, "encrypt", "--change-passphrase", input_text="")
+    assert result.returncode == 2
+    assert "wrong passphrase" in result.stderr
+    assert store.read_bytes() == before
+    monkeypatch.delenv("AGENT_MEMORY_NEW_PASSPHRASE")
+    monkeypatch.setenv("AGENT_MEMORY_PASSPHRASE", ENCRYPT_PASS)
+    result = _run(tmp_path, "recall", "login", input_text="")
+    assert result.returncode == 0, result.stderr
+    assert [r["text"] for r in json.loads(result.stdout)] == ["fixed login bug"]
+
+
+def test_cli_encrypt_change_passphrase_plain_store_errors(tmp_path, monkeypatch):
+    result = _run(tmp_path, "remember", "fixed login bug", input_text="")
+    assert result.returncode == 0, result.stderr
+    store = tmp_path / "memory.jsonl"
+    before = store.read_bytes()
+    monkeypatch.setenv("AGENT_MEMORY_PASSPHRASE", ENCRYPT_PASS)
+    monkeypatch.setenv("AGENT_MEMORY_NEW_PASSPHRASE", NEW_ENCRYPT_PASS)
+    result = _run(tmp_path, "encrypt", "--change-passphrase", input_text="")
+    assert result.returncode == 2
+    assert "not encrypted" in result.stderr
+    assert store.read_bytes() == before
+
+
+def test_cli_encrypt_change_passphrase_without_new_passphrase_errors(tmp_path, monkeypatch):
+    store = _encrypted_store(tmp_path, monkeypatch)
+    before = store.read_bytes()
+    monkeypatch.delenv("AGENT_MEMORY_NEW_PASSPHRASE", raising=False)
+    result = _run(tmp_path, "encrypt", "--change-passphrase", input_text="")
+    assert result.returncode == 2
+    assert "AGENT_MEMORY_NEW_PASSPHRASE" in result.stderr
+    assert store.read_bytes() == before
 
 
 def test_cli_export_handoff_content(tmp_path):
