@@ -76,8 +76,12 @@ Older notes written before `recorded_at` existed may lack that field. `resolve` 
 Normal reads such as `list` fail on invalid JSON instead of skipping the bad line.
 For a plain JSONL store, run `agent-memory doctor` to report bad line numbers
 without modifying the file. It checks JSON syntax and requires each record to
-have an `id` and `text`, but does not validate every field. Back up the file
-before editing it, then rerun `doctor` to check your corrections.
+have an `id` and a string `text`, but does not validate every field. A readable
+note dated in the future, or with empty or whitespace-only text, is reported
+as a warning with its id instead of an error: warnings alone keep the exit
+code at 0, while bad lines exit non-zero. `doctor --fix` leaves warned notes
+unchanged. Back up the file before editing it, then rerun `doctor` to check
+your corrections.
 
 ## Concurrent writes
 

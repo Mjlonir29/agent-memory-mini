@@ -1861,6 +1861,14 @@ def cmd_restore(args) -> int:
     return 0
 
 
+def _print_doctor_summary(checked, valid, errors, warnings) -> None:
+    summary = f"Checked {checked} lines: {valid} valid, {len(errors)} bad."
+    if warnings:
+        noun = "warning" if len(warnings) == 1 else "warnings"
+        summary += f" {len(warnings)} {noun}."
+    print(summary)
+
+
 def cmd_doctor(args) -> int:
     if getattr(args, "fix", False):
         try:
@@ -1877,13 +1885,19 @@ def cmd_doctor(args) -> int:
             print(f"Fixed {fix}")
         for lineno, reason in remaining:
             print(f"Line {lineno}: {reason} (cannot fix safely)")
-        checked, valid, errors = store_mod.validate_store(_store_path(args))
-        print(f"Checked {checked} lines: {valid} valid, {len(errors)} bad.")
+        checked, valid, errors, warnings = store_mod.doctor_report(_store_path(args))
+        _print_doctor_summary(checked, valid, errors, warnings)
+        for lineno, warning in warnings:
+            print(f"Warning: line {lineno}: {warning}")
+        # Warnings alone (future-dated or empty-text notes, which --fix
+        # deliberately leaves unchanged) keep the exit code at 0.
         return 2 if remaining or errors else 0
-    checked, valid, errors = store_mod.validate_store(_store_path(args))
-    print(f"Checked {checked} lines: {valid} valid, {len(errors)} bad.")
+    checked, valid, errors, warnings = store_mod.doctor_report(_store_path(args))
+    _print_doctor_summary(checked, valid, errors, warnings)
     for lineno, reason in errors:
         print(f"Line {lineno}: {reason}")
+    for lineno, warning in warnings:
+        print(f"Warning: line {lineno}: {warning}")
     return 2 if errors else 0
 
 

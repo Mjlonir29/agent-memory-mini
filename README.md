@@ -65,12 +65,15 @@ python -m agent_memory restore backup-2026-12-05T120000.jsonl --yes
 # Restore into a different store instead (--store goes before the command)
 python -m agent_memory --store other/memory.jsonl restore backup-2026-12-05T120000.jsonl --yes
 
-# Validate every line in the store file and report any corrupt records
+# Validate every line in the store file and report any corrupt records.
+# Future-dated notes and notes with empty or whitespace-only text are
+# reported as warnings with their ids; warnings alone still exit 0,
+# while corrupt lines exit non-zero
 python -m agent_memory doctor
 
 # Fix safe problems (missing trailing newline, duplicate ids, unparseable
 # timestamps), backing up the store first; anything it cannot fix safely
-# is reported, not changed
+# is reported, not changed. Warned notes are left unchanged too
 python -m agent_memory doctor --fix
 
 # Save a note

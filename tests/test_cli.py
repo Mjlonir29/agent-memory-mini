@@ -794,6 +794,125 @@ def test_cli_doctor_fix_encrypted_store_errors(tmp_path, monkeypatch, capsys):
     assert list(tmp_path.glob("backup-*.jsonl")) == []
 
 
+def test_cli_doctor_warns_on_future_and_empty_notes_and_exits_zero(tmp_path):
+    # Explicit far-future and past dates, so the fixture cannot go stale.
+    store = tmp_path / "memory.jsonl"
+    _write_cli_records(
+        store,
+        [
+            {
+                "id": "aaaa0001",
+                "text": "clean note",
+                "timestamp": "2020-01-01T00:00:00+00:00",
+                "recorded_at": "2020-01-01T00:00:00+00:00",
+            },
+            {
+                "id": "aaaa0002",
+                "text": "future note",
+                "timestamp": "2999-01-01T00:00:00+00:00",
+                "recorded_at": "2020-01-01T00:00:00+00:00",
+            },
+            {"id": "aaaa0003", "text": ""},
+            {"id": "aaaa0004", "text": "   "},
+        ],
+    )
+    result = _run(tmp_path, "doctor")
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == [
+        "Checked 4 lines: 4 valid, 0 bad. 3 warnings.",
+        "Warning: line 2: note aaaa0002 is future-dated (timestamp 2999-01-01T00:00:00+00:00)",
+        "Warning: line 3: note aaaa0003 has empty text",
+        "Warning: line 4: note aaaa0004 has empty text",
+    ]
+
+
+def test_cli_doctor_warnings_with_errors_still_exits_two(tmp_path):
+    store = tmp_path / "memory.jsonl"
+    store.write_text(
+        '{"id": "aaaa0001", "text": "future note", '
+        '"timestamp": "2999-01-01T00:00:00+00:00"}\n'
+        "not json at all\n"
+        '{"id": "aaaa0002"}\n',
+        encoding="utf-8",
+    )
+    result = _run(tmp_path, "doctor")
+    assert result.returncode == 2
+    assert result.stdout.splitlines() == [
+        "Checked 3 lines: 1 valid, 2 bad. 1 warning.",
+        "Line 2: not valid JSON",
+        "Line 3: missing text",
+        "Warning: line 1: note aaaa0001 is future-dated (timestamp 2999-01-01T00:00:00+00:00)",
+    ]
+
+
+def test_cli_doctor_clean_store_reports_no_warnings(tmp_path):
+    store = tmp_path / "memory.jsonl"
+    _write_cli_records(
+        store,
+        [
+            {
+                "id": "aaaa0001",
+                "text": "clean note",
+                "timestamp": "2020-01-01T00:00:00+00:00",
+                "recorded_at": "2020-01-01T00:00:00+00:00",
+            }
+        ],
+    )
+    result = _run(tmp_path, "doctor")
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == "Checked 1 lines: 1 valid, 0 bad.\n"
+    assert "Warning" not in result.stdout
+
+
+def test_cli_doctor_fix_warns_but_changes_nothing_and_exits_zero(tmp_path):
+    store = tmp_path / "memory.jsonl"
+    before = _write_cli_records(
+        store,
+        [
+            {
+                "id": "aaaa0001",
+                "text": "future note",
+                "timestamp": "2999-01-01T00:00:00+00:00",
+            },
+            {"id": "aaaa0002", "text": ""},
+        ],
+    )
+    result = _run(tmp_path, "doctor", "--fix")
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == [
+        "Checked 2 lines: 2 valid, 0 bad. 2 warnings.",
+        "Warning: line 1: note aaaa0001 is future-dated (timestamp 2999-01-01T00:00:00+00:00)",
+        "Warning: line 2: note aaaa0002 has empty text",
+    ]
+    assert list(tmp_path.glob("backup-*.jsonl")) == []
+    assert store.read_text(encoding="utf-8") == before
+
+
+def test_cli_doctor_fix_repairs_and_still_warns_and_exits_zero(tmp_path):
+    store = tmp_path / "memory.jsonl"
+    _write_cli_records(
+        store,
+        [
+            {
+                "id": "aaaa0001",
+                "text": "future note",
+                "timestamp": "2999-01-01T00:00:00+00:00",
+            }
+        ],
+        trailing_newline=False,
+    )
+    result = _run(tmp_path, "doctor", "--fix")
+    assert result.returncode == 0, result.stderr
+    lines = result.stdout.splitlines()
+    assert lines[0].startswith("Backed up to ")
+    assert lines[1:] == [
+        "Fixed missing trailing newline",
+        "Checked 1 lines: 1 valid, 0 bad. 1 warning.",
+        "Warning: line 1: note aaaa0001 is future-dated (timestamp 2999-01-01T00:00:00+00:00)",
+    ]
+    assert store.read_text(encoding="utf-8").endswith("\n")
+
+
 def test_cli_init_force_without_yes_previews_and_clears_nothing(tmp_path):
     store = tmp_path / "memory.jsonl"
     _run(tmp_path, "init")
