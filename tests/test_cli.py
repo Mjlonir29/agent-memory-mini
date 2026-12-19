@@ -915,6 +915,92 @@ def test_cli_remember_stdin_with_text_fails(tmp_path):
     assert "--stdin cannot be used with a text argument" in r.stderr
 
 
+def test_cli_remember_from_file_saves_file_text(tmp_path):
+    note = tmp_path / "notes.txt"
+    note.write_text("  fixed login bug\nsecond line\n", encoding="utf-8")
+    r = _run(
+        tmp_path,
+        "remember",
+        "--from-file",
+        str(note),
+        "--tags",
+        "bug,auth",
+        "--session",
+        "auth",
+        "--policy-key",
+        "login.fix",
+        "--scope",
+        "mobile",
+        input_text="",
+    )
+    assert r.returncode == 0, r.stderr
+    record = json.loads(r.stdout)
+    assert record["text"] == "fixed login bug\nsecond line"
+    assert record["tags"] == ["auth", "bug"]
+    assert record["session"] == "auth"
+    assert record["policy_key"] == "login.fix"
+    assert record["scope"] == "mobile"
+
+
+def test_cli_remember_from_file_accepts_bom_and_crlf(tmp_path):
+    note = tmp_path / "notes.txt"
+    note.write_bytes("café note\r\nsecond line\r\n".encode("utf-8-sig"))
+    r = _run(tmp_path, "remember", "--from-file", str(note), input_text="")
+    assert r.returncode == 0, r.stderr
+    assert json.loads(r.stdout)["text"] == "café note\nsecond line"
+
+
+def test_cli_remember_from_file_with_text_fails(tmp_path):
+    note = tmp_path / "notes.txt"
+    note.write_text("from the file", encoding="utf-8")
+    r = _run(tmp_path, "remember", "fixed login bug", "--from-file", str(note), input_text="")
+    assert r.returncode == 2
+    assert "--from-file cannot be used with a text argument" in r.stderr
+    assert not (tmp_path / "memory.jsonl").exists()
+
+
+def test_cli_remember_from_file_with_stdin_fails(tmp_path):
+    note = tmp_path / "notes.txt"
+    note.write_text("from the file", encoding="utf-8")
+    r = _run(tmp_path, "remember", "--stdin", "--from-file", str(note), input_text="")
+    assert r.returncode == 2
+    assert "--from-file cannot be used with --stdin" in r.stderr
+
+
+def test_cli_remember_from_file_missing_fails(tmp_path):
+    missing = tmp_path / "missing.txt"
+    r = _run(tmp_path, "remember", "--from-file", str(missing), input_text="")
+    assert r.returncode == 2
+    assert "no such file" in r.stderr
+    assert str(missing) in r.stderr
+    assert not (tmp_path / "memory.jsonl").exists()
+
+
+def test_cli_remember_from_file_empty_fails(tmp_path):
+    note = tmp_path / "notes.txt"
+    note.write_text("   \n", encoding="utf-8")
+    r = _run(tmp_path, "remember", "--from-file", str(note), input_text="")
+    assert r.returncode == 2
+    assert "--from-file file is empty" in r.stderr
+    assert str(note) in r.stderr
+
+
+def test_cli_remember_from_file_directory_fails(tmp_path):
+    r = _run(tmp_path, "remember", "--from-file", str(tmp_path), input_text="")
+    assert r.returncode == 2
+    assert "cannot read" in r.stderr
+    assert str(tmp_path) in r.stderr
+
+
+def test_cli_remember_from_file_not_utf8_fails(tmp_path):
+    note = tmp_path / "notes.txt"
+    note.write_bytes(b"\xff\xfe not utf-8")
+    r = _run(tmp_path, "remember", "--from-file", str(note), input_text="")
+    assert r.returncode == 2
+    assert "cannot read" in r.stderr
+    assert str(note) in r.stderr
+
+
 def test_cli_forget_dry_run_leaves_record(tmp_path):
     r = _run(tmp_path, "remember", "fixed login bug", "--tags", "bug,auth")
     record = json.loads(r.stdout)
@@ -3185,7 +3271,14 @@ def test_completion_fish_paths(tmp_path, fish_complete):
     (tmp_path / "my notes").mkdir()
     (tmp_path / "my notes" / "test file.jsonl").touch()
 
-    for command in ("import", "restore", "config set store", "--store", "export --out"):
+    for command in (
+        "import",
+        "restore",
+        "config set store",
+        "--store",
+        "export --out",
+        "remember --from-file",
+    ):
         assert "sample.jsonl" in fish_complete(f"{command} sam")
         assert "folder/" in fish_complete(f"{command} fol")
         assert "my notes/test file.jsonl" in fish_complete(rf"{command} my\ notes/te")
@@ -3238,7 +3331,7 @@ def test_completion_bash_script_completes(tmp_path):
     assert "--store" in first_word
 
     remember_flags = _bash_complete(script, ["agent-memory", "remember", "--"])
-    for flag in ("--tags", "--session", "--stdin", "--date", "--policy-key"):
+    for flag in ("--tags", "--session", "--stdin", "--from-file", "--date", "--policy-key"):
         assert flag in remember_flags, f"{flag} not completed for remember"
 
     recall_flags = _bash_complete(script, ["agent-memory", "recall", "--"])

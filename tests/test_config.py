@@ -322,3 +322,113 @@ def test_cli_config_set_writes_global_or_local_and_rejects_unknown_key(tmp_path)
     bad_val = _run_cfg(tmp_path, "config", "set", "session", "   ")
     assert bad_val.returncode == 2
     assert "must not be empty" in bad_val.stderr
+
+
+def test_cli_config_unset_removes_key_and_show_reflects_it(tmp_path):
+    _write_global_config(
+        tmp_path,
+        {"store": "global/memory.jsonl", "session": "work", "future": True},
+    )
+    global_cfg = tmp_path / "home" / ".config" / "agent-memory" / "config.json"
+
+    res = _run_cfg(tmp_path, "config", "unset", "session")
+    assert res.returncode == 0, res.stderr
+    assert res.stdout.strip() == f"Unset session in {global_cfg}."
+    # The other keys, including the unknown one, are kept.
+    assert json.loads(global_cfg.read_text(encoding="utf-8")) == {
+        "store": "global/memory.jsonl",
+        "future": True,
+    }
+
+    show = _run_cfg(tmp_path, "config", "show")
+    assert show.returncode == 0, show.stderr
+    assert show.stdout.splitlines() == [
+        f"store: {Path('global/memory.jsonl')} (from config file)",
+        "session: default (default)",
+    ]
+
+    res2 = _run_cfg(tmp_path, "config", "unset", "store")
+    assert res2.returncode == 0, res2.stderr
+    assert json.loads(global_cfg.read_text(encoding="utf-8")) == {"future": True}
+    show2 = _run_cfg(tmp_path, "config", "show")
+    assert show2.stdout.splitlines() == [
+        f"store: {Path('.agent-memory') / 'memory.jsonl'} (default)",
+        "session: default (default)",
+    ]
+
+
+def test_cli_config_unset_not_set_exits_0_and_changes_nothing(tmp_path):
+    # No config file at all: nothing is created.
+    res = _run_cfg(tmp_path, "config", "unset", "store")
+    assert res.returncode == 0, res.stderr
+    assert "store is not set" in res.stdout
+    assert not (tmp_path / ".agent-memory" / "config.json").exists()
+    assert not (tmp_path / "home" / ".config" / "agent-memory" / "config.json").exists()
+
+    # A config file without the key is left byte-for-byte unchanged.
+    _write_local_config(tmp_path, {"session": "work"})
+    local_cfg = tmp_path / ".agent-memory" / "config.json"
+    before = local_cfg.read_bytes()
+    res2 = _run_cfg(tmp_path, "config", "unset", "store")
+    assert res2.returncode == 0, res2.stderr
+    assert "store is not set" in res2.stdout
+    assert local_cfg.read_bytes() == before
+
+
+def test_cli_config_unset_unknown_key_fails_with_exit_code_2(tmp_path):
+    _write_local_config(tmp_path, {"session": "work"})
+    local_cfg = tmp_path / ".agent-memory" / "config.json"
+    before = local_cfg.read_bytes()
+    res = _run_cfg(tmp_path, "config", "unset", "unknown")
+    assert res.returncode == 2
+    assert "unknown config key" in res.stderr
+    assert local_cfg.read_bytes() == before
+
+
+def test_cli_config_unset_removes_key_from_local_and_global(tmp_path):
+    # Both files set session: unsetting removes it from both, so the
+    # global value is not revealed once the local one is gone.
+    _write_global_config(tmp_path, {"store": "global/memory.jsonl", "session": "global"})
+    _write_local_config(tmp_path, {"session": "work"})
+
+    res = _run_cfg(tmp_path, "config", "unset", "session")
+    assert res.returncode == 0, res.stderr
+    local_cfg = tmp_path / ".agent-memory" / "config.json"
+    global_cfg = tmp_path / "home" / ".config" / "agent-memory" / "config.json"
+    assert json.loads(local_cfg.read_text(encoding="utf-8")) == {}
+    assert json.loads(global_cfg.read_text(encoding="utf-8")) == {"store": "global/memory.jsonl"}
+    show = _run_cfg(tmp_path, "config", "show")
+    assert show.stdout.splitlines() == [
+        f"store: {Path('global/memory.jsonl')} (from config file)",
+        "session: default (default)",
+    ]
+
+
+def test_cli_config_unset_global_key_when_local_file_exists(tmp_path):
+    # The local file exists but sets no session; the global session is
+    # still the one to remove, and the local file is untouched.
+    _write_global_config(tmp_path, {"session": "work"})
+    _write_local_config(tmp_path, {"store": "local/memory.jsonl"})
+    local_cfg = tmp_path / ".agent-memory" / "config.json"
+    before = local_cfg.read_bytes()
+
+    res = _run_cfg(tmp_path, "config", "unset", "session")
+    assert res.returncode == 0, res.stderr
+    global_cfg = tmp_path / "home" / ".config" / "agent-memory" / "config.json"
+    assert json.loads(global_cfg.read_text(encoding="utf-8")) == {}
+    assert local_cfg.read_bytes() == before
+
+
+def test_cli_config_unset_env_override_and_invalid_json(tmp_path):
+    custom = tmp_path / "custom-config.json"
+    custom.write_text(json.dumps({"session": "work"}), encoding="utf-8")
+    env = {"AGENT_MEMORY_CONFIG": str(custom)}
+    res = _run_cfg(tmp_path, "config", "unset", "session", extra_env=env)
+    assert res.returncode == 0, res.stderr
+    assert json.loads(custom.read_text(encoding="utf-8")) == {}
+
+    custom.write_text("{not json", encoding="utf-8")
+    bad = _run_cfg(tmp_path, "config", "unset", "session", extra_env=env)
+    assert bad.returncode == 2
+    assert "not valid JSON" in bad.stderr
+    assert custom.read_text(encoding="utf-8") == "{not json"
