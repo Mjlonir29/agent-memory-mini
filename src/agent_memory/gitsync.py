@@ -13,6 +13,10 @@ Model, kept deliberately small:
   MCP `remember` tool does the same. If a commit fails (for example git
   was removed after setup) the note is still saved and the CLI prints a
   warning; only `init --git` and `sync` fail outright on git errors.
+- `sync --status` is the read-only counterpart: it reports the branch,
+  ahead/behind counts versus the last fetched `origin` branch, and
+  whether the working tree is clean, without fetching, pulling,
+  pushing, or committing.
 - `sync` commits any uncommitted store change, fetches `origin`,
   fast-forwards when one side is ahead, and when both sides diverged it
   merges with a three-way union of the store lines (see
@@ -245,6 +249,75 @@ def merge_store_lines(base_text: str, local_text: str, remote_text: str) -> str:
     return "".join(line + "\n" for line in lines)
 
 
+def _require_git_backed(store_path: Path) -> None:
+    if not is_git_backed(store_path):
+        raise GitError(
+            "store is not git-backed; run `agent-memory init --git` first "
+            "(optionally with `--remote <url>`)"
+        )
+
+
+def sync_status(store_path: Path) -> dict:
+    """Read-only status of a git-backed store; never fetches or writes.
+
+    Returns a dict with ``branch`` (None on a detached HEAD), ``remote``
+    (for example ``origin/main``, or None when there is no remote or no
+    remote branch yet), ``has_remote``, ``ahead`` and ``behind`` counts
+    versus the last fetched remote branch (None when they cannot be
+    known without a remote), ``clean``, and ``changed_files``. When a
+    remote exists but its branch has never been pushed, every local
+    commit counts as ahead. Raises GitError with the same message as
+    `sync_store` when the store is not git-backed.
+    """
+    _require_git()
+    _require_git_backed(store_path)
+    repo = repo_root(store_path)
+    branch = _git(repo, "branch", "--show-current", check=False).stdout.strip() or None
+    if branch is None:
+        # An unborn branch still has a symbolic HEAD; a detached HEAD does not.
+        symbolic = _git(repo, "symbolic-ref", "--short", "HEAD", check=False)
+        branch = symbolic.stdout.strip() or None
+    porcelain = _git(repo, "status", "--porcelain").stdout
+    # The store lock file is a runtime artifact left next to the store by
+    # every write; counting it would make the tree dirty forever. Git
+    # porcelain paths always use forward slashes, on Windows too.
+    lock_name = f"{store_name(store_path)}.lock"
+    changed_files = 0
+    for line in porcelain.splitlines():
+        if not line.strip():
+            continue
+        path = line[3:].strip().strip('"')
+        if " -> " in path:
+            path = path.rsplit(" -> ", 1)[1].strip().strip('"')
+        if path != lock_name:
+            changed_files += 1
+    has_remote = _has_remote(repo)
+    remote = None
+    ahead = None
+    behind = None
+    has_head = _ref_exists(repo, "HEAD")
+    if has_remote and branch is not None and has_head:
+        remote_ref = f"refs/remotes/origin/{branch}"
+        if _ref_exists(repo, remote_ref):
+            remote = f"origin/{branch}"
+            counts = _git(
+                repo, "rev-list", "--left-right", "--count", f"HEAD...{remote_ref}"
+            ).stdout.split()
+            ahead, behind = int(counts[0]), int(counts[1])
+        else:
+            ahead = int(_git(repo, "rev-list", "--count", "HEAD").stdout.strip())
+            behind = 0
+    return {
+        "branch": branch,
+        "remote": remote,
+        "has_remote": has_remote,
+        "ahead": ahead,
+        "behind": behind,
+        "clean": changed_files == 0,
+        "changed_files": changed_files,
+    }
+
+
 def sync_store(store_path: Path) -> str:
     """Pull then push a git-backed store; returns a short summary.
 
@@ -252,11 +325,7 @@ def sync_store(store_path: Path) -> str:
     leaves the local store exactly as it was, so no note is lost.
     """
     _require_git()
-    if not is_git_backed(store_path):
-        raise GitError(
-            "store is not git-backed; run `agent-memory init --git` first "
-            "(optionally with `--remote <url>`)"
-        )
+    _require_git_backed(store_path)
     repo = repo_root(store_path)
     name = store_name(store_path)
     _ensure_identity(repo)

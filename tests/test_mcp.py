@@ -119,7 +119,16 @@ def test_mcp_tools_list(client):
     client.initialize()
     response = client.request("tools/list")
     tools = response["result"]["tools"]
-    assert {t["name"] for t in tools} == {"remember", "recall", "resolve", "list", "summary"}
+    assert {t["name"] for t in tools} == {
+        "remember",
+        "recall",
+        "search",
+        "resolve",
+        "list",
+        "summary",
+        "count",
+        "tags",
+    }
     for tool in tools:
         assert tool["description"]
         assert tool["inputSchema"]["type"] == "object"
@@ -415,6 +424,76 @@ def test_mcp_list_and_summary(client):
     assert summary["by_session"] == {"a": 1, "b": 1}
 
 
+def test_mcp_search_ranking_and_filters(client):
+    client.initialize()
+    client.tool_text("remember", {"text": "login page copy", "tags": ["copy"], "session": "web"})
+    client.tool_text("remember", {"text": "bug bug bug", "tags": ["bug"], "session": "auth"})
+    client.tool_text(
+        "remember", {"text": "fixed login bug", "tags": ["bug", "auth"], "session": "auth"}
+    )
+    client.tool_text(
+        "remember",
+        {"text": "old login note", "session": "auth", "date": "2026-01-01T00:00:00+00:00"},
+    )
+    # CLI ranking: more distinct query words, then phrase, then occurrences.
+    found = client.tool_text("search", {"query": "login bug"})
+    assert [r["text"] for r in found] == [
+        "fixed login bug",
+        "bug bug bug",
+        "old login note",
+        "login page copy",
+    ]
+    by_session = client.tool_text("search", {"query": "login", "session": "web"})
+    assert [r["text"] for r in by_session] == ["login page copy"]
+    by_tag = client.tool_text("search", {"query": "login", "tag": "BUG"})
+    assert [r["text"] for r in by_tag] == ["fixed login bug"]
+    limited = client.tool_text("search", {"query": "login bug", "limit": 1})
+    assert [r["text"] for r in limited] == ["fixed login bug"]
+    by_days = client.tool_text("search", {"query": "login", "days": 1})
+    assert "old login note" not in [r["text"] for r in by_days]
+    after = client.tool_text("search", {"query": "login", "after": "2026-06-01"})
+    assert "old login note" not in [r["text"] for r in after]
+    before = client.tool_text("search", {"query": "login", "before": "2026-06-01"})
+    assert [r["text"] for r in before] == ["old login note"]
+    assert client.tool_text("search", {"query": "no-such-word"}) == []
+
+
+def test_mcp_count_and_tags(client):
+    client.initialize()
+    client.tool_text(
+        "remember", {"text": "fixed login bug", "tags": ["bug", "auth"], "session": "auth"}
+    )
+    client.tool_text("remember", {"text": "another bug", "tags": ["bug"], "session": "web"})
+    client.tool_text(
+        "remember",
+        {
+            "text": "old note",
+            "tags": ["copy"],
+            "session": "web",
+            "date": "2026-01-01T00:00:00+00:00",
+        },
+    )
+    assert client.tool_text("count", {}) == {"count": 3}
+    assert client.tool_text("count", {"session": "web"}) == {"count": 2}
+    assert client.tool_text("count", {"tag": "BUG"}) == {"count": 2}
+    assert client.tool_text("count", {"session": "web", "tag": "bug"}) == {"count": 1}
+    assert client.tool_text("count", {"days": 1}) == {"count": 2}
+    assert client.tool_text("count", {"session": "nope"}) == {"count": 0}
+    assert client.tool_text("tags", {}) == {"bug": 2, "auth": 1, "copy": 1}
+    assert client.tool_text("tags", {"session": "web"}) == {"bug": 1, "copy": 1}
+    by_name = client.tool_text("tags", {"sort": "name"})
+    assert list(by_name) == ["auth", "bug", "copy"]
+    by_count = client.tool_text("tags", {"sort": "count"})
+    assert list(by_count) == ["bug", "auth", "copy"]
+
+
+def test_mcp_count_and_tags_empty_store(client):
+    client.initialize()
+    assert client.tool_text("count", {}) == {"count": 0}
+    assert client.tool_text("tags", {}) == {}
+    assert client.tool_text("search", {"query": "login"}) == []
+
+
 def test_mcp_unknown_tool(client):
     client.initialize()
     response = client.request("tools/call", {"name": "nope", "arguments": {}})
@@ -460,6 +539,21 @@ def test_mcp_malformed_json_then_recovers(client):
         ("summary", {"top": 0}),
         ("resolve", {}),
         ("resolve", {"policy_key": "x", "at": "not-a-date"}),
+        ("search", {}),
+        ("search", {"query": "   "}),
+        ("search", {"query": 5}),
+        ("search", {"query": "x", "limit": 0}),
+        ("search", {"query": "x", "limit": "5"}),
+        ("search", {"query": "x", "session": 5}),
+        ("search", {"query": "x", "tag": 5}),
+        ("search", {"query": "x", "days": 0}),
+        ("search", {"query": "x", "after": "2026-13-01"}),
+        ("count", {"days": 0}),
+        ("count", {"days": "7"}),
+        ("count", {"session": 5}),
+        ("count", {"tag": 5}),
+        ("tags", {"sort": "nope"}),
+        ("tags", {"session": 5}),
     ],
     ids=[
         "remember-no-text",
@@ -483,6 +577,21 @@ def test_mcp_malformed_json_then_recovers(client):
         "summary-top-zero",
         "resolve-no-policy-key",
         "resolve-bad-at",
+        "search-no-query",
+        "search-blank-query",
+        "search-numeric-query",
+        "search-limit-zero",
+        "search-limit-not-int",
+        "search-session-not-string",
+        "search-tag-not-string",
+        "search-days-zero",
+        "search-bad-after",
+        "count-days-zero",
+        "count-days-not-int",
+        "count-session-not-string",
+        "count-tag-not-string",
+        "tags-bad-sort",
+        "tags-session-not-string",
     ],
 )
 def test_mcp_invalid_arguments_are_tool_errors(client, tool, arguments):

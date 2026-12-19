@@ -333,6 +333,57 @@ def delete_by_tag(store_path: Path, tag: str, passphrase: str | None = None) -> 
     return deleted
 
 
+def rename_tag(
+    store_path: Path,
+    old_tag: str,
+    new_tag: str,
+    passphrase: str | None = None,
+    dry_run: bool = False,
+) -> int:
+    """Rename *old_tag* to *new_tag* on every record. Returns the changed count.
+
+    Both names go through normalize_tags, so matching is case-insensitive
+    and ignores surrounding whitespace, and the new name is stored in its
+    canonical form. Renaming into a tag a note already carries merges the
+    two: the note keeps one copy of the new tag. With *dry_run* the count
+    that would change is returned and nothing is written. A missing tag,
+    a missing store, or a rename to the same normalized name changes
+    nothing and returns 0, without rewriting the file. Raises ValueError
+    when either name is empty after normalization.
+
+    A real rename is one locked read-modify-write, like delete: the store
+    lock is held from loading to writing, so a concurrent append cannot be
+    lost. An encrypted store needs its passphrase and stays encrypted; a
+    missing or wrong passphrase raises before anything is written.
+    """
+    old_names = normalize_tags([old_tag])
+    new_names = normalize_tags([new_tag])
+    if not old_names or not new_names:
+        raise ValueError("tag names must not be empty")
+    old, new = old_names[0], new_names[0]
+    if old == new:
+        return 0
+
+    def apply(records: list) -> int:
+        changed = 0
+        for record in records:
+            tags = record.get("tags")
+            if not isinstance(tags, list) or old not in tags:
+                continue
+            record["tags"] = normalize_tags([new if tag == old else tag for tag in tags])
+            changed += 1
+        return changed
+
+    if dry_run:
+        return apply(load_all(store_path, passphrase=passphrase))
+    with locking_mod.acquire(store_path):
+        records = load_all(store_path, passphrase=passphrase)
+        changed = apply(records)
+        if changed:
+            _write_all(store_path, records, passphrase=passphrase)
+    return changed
+
+
 def _write_encrypted(store_path: Path, records: list, passphrase: str) -> None:
     """Write *records* as one encryption envelope line."""
     store_path.parent.mkdir(parents=True, exist_ok=True)
@@ -487,11 +538,17 @@ def parse_older_than(value: str) -> int | None:
     return int(match[1]) if match else None
 
 
-def _validate_text(text: str) -> tuple[int, int, list[tuple[int, str]]]:
-    """Validate JSONL *text* line by line; see validate_store."""
+def _validate_text(
+    text: str, now: datetime | None = None
+) -> tuple[int, int, list[tuple[int, str]], list[tuple[int, str]]]:
+    """Validate JSONL *text* line by line; see doctor_report."""
+    moment = now or datetime.now(timezone.utc)
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
     checked = 0
     valid = 0
     errors: list[tuple[int, str]] = []
+    warnings: list[tuple[int, str]] = []
     for lineno, raw_line in enumerate(text.splitlines(), start=1):
         line = raw_line.strip()
         if not line:
@@ -508,13 +565,47 @@ def _validate_text(text: str) -> tuple[int, int, list[tuple[int, str]]]:
         missing = []
         if not isinstance(obj.get("id"), str) or not obj["id"].strip():
             missing.append("missing id")
-        if not isinstance(obj.get("text"), str) or not obj["text"].strip():
+        if not isinstance(obj.get("text"), str):
             missing.append("missing text")
         if missing:
             errors.append((lineno, ", ".join(missing)))
             continue
         valid += 1
-    return checked, valid, errors
+        # A structurally readable note can still confuse recall ranking
+        # and summaries: warn (without failing) when it is dated in the
+        # future or its text is empty. Both timestamp fields are checked,
+        # because a bad --date only moves `timestamp` while clock skew
+        # moves both; identical values warn once, under `timestamp`.
+        warned_at: set[datetime] = set()
+        for field in ("timestamp", "recorded_at"):
+            parsed = _parse_timestamp(obj.get(field))
+            if parsed is not None and parsed > moment and parsed not in warned_at:
+                warned_at.add(parsed)
+                warnings.append(
+                    (lineno, f"note {obj['id']} is future-dated ({field} {obj[field]})")
+                )
+        if not obj["text"].strip():
+            warnings.append((lineno, f"note {obj['id']} has empty text"))
+    return checked, valid, errors, warnings
+
+
+def doctor_report(
+    store_path: Path, now: datetime | None = None
+) -> tuple[int, int, list[tuple[int, str]], list[tuple[int, str]]]:
+    """Validate each non-empty line in *store_path*, with warnings.
+
+    Returns ``(checked, valid, errors, warnings)`` where ``errors`` and
+    ``warnings`` are lists of ``(line_number, reason)`` tuples (1-based).
+    Errors are lines that are not readable notes (invalid JSON, not an
+    object, missing id, or missing/non-string text). Warnings are
+    readable notes that are future-dated (a parseable ``timestamp`` or
+    ``recorded_at`` after *now*, defaulting to the current UTC time) or
+    whose text is empty or whitespace-only; warned notes still count as
+    valid. A missing store returns ``(0, 0, [], [])``.
+    """
+    if not store_path.exists():
+        return 0, 0, [], []
+    return _validate_text(store_path.read_text(encoding="utf-8"), now=now)
 
 
 def validate_store(store_path: Path) -> tuple[int, int, list[tuple[int, str]]]:
@@ -522,11 +613,11 @@ def validate_store(store_path: Path) -> tuple[int, int, list[tuple[int, str]]]:
 
     Returns ``(checked, valid, errors)`` where ``errors`` is a list of
     ``(line_number, reason)`` tuples (1-based). Missing store returns
-    ``(0, 0, [])``.
+    ``(0, 0, [])``. Future-dated and empty-text notes count as valid
+    here; use doctor_report to also get their warnings.
     """
-    if not store_path.exists():
-        return 0, 0, []
-    return _validate_text(store_path.read_text(encoding="utf-8"))
+    checked, valid, errors, _warnings = doctor_report(store_path)
+    return checked, valid, errors
 
 
 def _read_backup(backup_path: Path, passphrase: str | None) -> tuple[bytes, int, bool]:
@@ -551,7 +642,9 @@ def _read_backup(backup_path: Path, passphrase: str | None) -> tuple[bytes, int,
         if passphrase is None:
             raise EncryptedStoreError("backup is encrypted; a passphrase is required")
         text = crypto_mod.decrypt_text(text.strip().splitlines()[0], passphrase)
-    _checked, valid, errors = _validate_text(text)
+    # Warnings (future-dated or empty-text notes) do not make a backup
+    # corrupt: doctor reports them, and the backup still restores.
+    _checked, valid, errors, _warnings = _validate_text(text)
     if errors:
         details = "; ".join(f"line {lineno}: {reason}" for lineno, reason in errors)
         raise ValueError(f"backup file is corrupt: {backup_path} ({details})")
@@ -661,10 +754,13 @@ def fix_store(
     plus one second per successive bad note. A record without a
     timestamp key at all is left alone.
 
-    Unfixable lines (invalid JSON, not an object, missing id or text)
-    are reported in ``remaining`` and preserved byte-for-byte, as are
-    blank lines. A missing store needs no fix; an encrypted store
-    raises EncryptedStoreError.
+    Unfixable lines (invalid JSON, not an object, missing id, or
+    missing/non-string text) are reported in ``remaining`` and
+    preserved byte-for-byte, as are blank lines. Future-dated and
+    empty-text notes are warnings, not errors (see doctor_report):
+    re-dating or deleting them would lose data, so they are left
+    unchanged for the caller to report. A missing store needs no fix;
+    an encrypted store raises EncryptedStoreError.
     """
     if not store_path.exists():
         return [], [], None
@@ -691,7 +787,7 @@ def fix_store(
         missing = []
         if not isinstance(obj.get("id"), str) or not obj["id"].strip():
             missing.append("missing id")
-        if not isinstance(obj.get("text"), str) or not obj["text"].strip():
+        if not isinstance(obj.get("text"), str):
             missing.append("missing text")
         if missing:
             records.append(None)

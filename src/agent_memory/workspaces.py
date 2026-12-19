@@ -114,6 +114,24 @@ def current_store(path: Path) -> Path | None:
     return Path(entry["store"]) if entry else None
 
 
+def current_workspace(path: Path) -> tuple[str, str] | None:
+    """(name, store path) of the configured current workspace.
+
+    None when no workspace is configured as current, which is the
+    implicit ``default`` workspace with no entry of its own. Raises
+    ValueError when the config names a current workspace that has no
+    entry, so a dangling selection is reported instead of guessed at.
+    """
+    config = load_config(path)
+    name = config["current"]
+    entry = config["workspaces"].get(name)
+    if entry is not None:
+        return name, entry["store"]
+    if name == DEFAULT_WORKSPACE:
+        return None
+    raise ValueError(f"current workspace {name!r} is not configured")
+
+
 def remove_workspace(path: Path, name: str) -> None:
     """Remove a workspace entry from the config.
 
