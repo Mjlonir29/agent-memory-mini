@@ -338,3 +338,88 @@ def test_cli_workspace_remove_and_errors(tmp_path):
     unknown = _run_ws(tmp_path, "workspace", "remove", "old-project")
     assert unknown.returncode == 2
     assert "unknown workspace 'old-project'" in unknown.stderr
+
+
+def test_current_workspace_unit(tmp_path):
+    path = _config(tmp_path)
+    assert workspaces_mod.current_workspace(path) is None
+
+    store = tmp_path / "proj" / "memory.jsonl"
+    workspaces_mod.add_workspace(path, "myproject", str(store))
+    # Added but not selected: the implicit default is still current.
+    assert workspaces_mod.current_workspace(path) is None
+
+    workspaces_mod.use_workspace(path, "myproject")
+    assert workspaces_mod.current_workspace(path) == ("myproject", str(store))
+
+    workspaces_mod.use_workspace(path, "default")
+    assert workspaces_mod.current_workspace(path) is None
+
+    custom = tmp_path / "custom" / "memory.jsonl"
+    workspaces_mod.add_workspace(path, "default", str(custom))
+    assert workspaces_mod.current_workspace(path) == ("default", str(custom))
+
+
+def test_current_workspace_dangling_current_raises(tmp_path):
+    path = _config(tmp_path)
+    path.write_text('{"current": "ghost", "workspaces": {}}', encoding="utf-8")
+    with pytest.raises(ValueError, match="current workspace 'ghost' is not configured"):
+        workspaces_mod.current_workspace(path)
+    # Store resolution keeps its existing fallback for a dangling name.
+    assert workspaces_mod.current_store(path) is None
+
+
+def test_cli_workspace_current(tmp_path):
+    proj_store = tmp_path / "proj" / "memory.jsonl"
+    assert (
+        _run_ws(tmp_path, "workspace", "add", "myproject", "--store", str(proj_store)).returncode
+        == 0
+    )
+    assert _run_ws(tmp_path, "workspace", "use", "myproject").returncode == 0
+
+    result = _run_ws(tmp_path, "workspace", "current")
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == f"myproject (store: {proj_store})\n"
+
+    result = _run_ws(tmp_path, "workspace", "current", "--json")
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.count("\n") == 1
+    assert json.loads(result.stdout) == {"workspace": "myproject", "store": str(proj_store)}
+
+
+def test_cli_workspace_current_none_configured(tmp_path):
+    result = _run_ws(tmp_path, "workspace", "current")
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == "No current workspace configured.\n"
+    # Asking must not create the config file.
+    assert not _config(tmp_path).exists()
+
+    result = _run_ws(tmp_path, "workspace", "current", "--json")
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.count("\n") == 1
+    assert json.loads(result.stdout) == {"workspace": None, "store": None}
+
+
+def test_cli_workspace_current_explicit_default(tmp_path):
+    custom = tmp_path / "custom" / "memory.jsonl"
+    assert _run_ws(tmp_path, "workspace", "add", "default", "--store", str(custom)).returncode == 0
+    result = _run_ws(tmp_path, "workspace", "current")
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == f"default (store: {custom})\n"
+    result = _run_ws(tmp_path, "workspace", "current", "--json")
+    assert json.loads(result.stdout) == {"workspace": "default", "store": str(custom)}
+
+
+def test_cli_workspace_current_dangling_and_corrupt_config(tmp_path):
+    _config(tmp_path).write_text('{"current": "ghost", "workspaces": {}}', encoding="utf-8")
+    for args in (("workspace", "current"), ("workspace", "current", "--json")):
+        result = _run_ws(tmp_path, *args)
+        assert result.returncode == 2
+        assert "current workspace 'ghost' is not configured" in result.stderr
+        assert "Traceback" not in result.stderr
+
+    _config(tmp_path).write_text("not json", encoding="utf-8")
+    result = _run_ws(tmp_path, "workspace", "current")
+    assert result.returncode == 2
+    assert "not valid JSON" in result.stderr
+    assert "Traceback" not in result.stderr
