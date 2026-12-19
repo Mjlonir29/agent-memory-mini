@@ -53,6 +53,7 @@ import json
 import os
 import re
 import sys
+import tempfile
 import time
 from datetime import date, datetime, timezone
 from pathlib import Path
@@ -1716,6 +1717,22 @@ def cmd_workspace_list(args) -> int:
     return 0
 
 
+def cmd_workspace_current(args) -> int:
+    current = workspaces_mod.current_workspace(workspaces_mod.config_path())
+    if args.json:
+        payload = (
+            {"workspace": current[0], "store": current[1]}
+            if current is not None
+            else {"workspace": None, "store": None}
+        )
+        print(json.dumps(payload, ensure_ascii=False))
+    elif current is None:
+        print("No current workspace configured.")
+    else:
+        print(f"{current[0]} (store: {current[1]})")
+    return 0
+
+
 def cmd_workspace_remove(args) -> int:
     name = args.name.strip()
     try:
@@ -1929,14 +1946,66 @@ def cmd_config_show(args) -> int:
     return 0
 
 
+def _read_config_data(path: Path) -> dict:
+    """Raw JSON object in the config file at *path* ({} when missing).
+
+    Unknown keys are kept, so `config set` / `config unset` never drop
+    settings they do not understand. Raises ValueError with a clear
+    message when the file exists but is not a JSON object.
+    """
+    if not path.exists():
+        return {}
+    try:
+        loaded = json.loads(path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+        raise ValueError(f"config file {path} is not valid JSON: {exc}") from exc
+    if not isinstance(loaded, dict):
+        raise ValueError(f"config file {path} must contain a JSON object")
+    return loaded
+
+
+def _write_config_data(path: Path, data: dict) -> None:
+    """Write *data* as JSON to the config file at *path*.
+
+    Writes a temp file next to the target and moves it into place with
+    the store module's os.replace retry, so a momentary Windows file
+    lock (indexer or antivirus) does not fail the update and a crash
+    never leaves a half-written config file.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=path.parent,
+            prefix=path.name + ".",
+            suffix=".tmp",
+            delete=False,
+        ) as tmp:
+            tmp.write(json.dumps(data, indent=2) + "\n")
+            tmp_path = Path(tmp.name)
+        store_mod._replace_into_place(tmp_path, path)
+    finally:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
+
+
+def _validate_config_key(key: str) -> bool:
+    """True when *key* is a known config key; else print an error."""
+    if key in ("store", "session"):
+        return True
+    print(
+        f"error: unknown config key {key!r}; expected 'store' or 'session'",
+        file=sys.stderr,
+    )
+    return False
+
+
 def cmd_config_set(args) -> int:
     """Write a `store` or `session` setting to the active config file."""
     key = args.key
-    if key not in ("store", "session"):
-        print(
-            f"error: unknown config key {key!r}; expected 'store' or 'session'",
-            file=sys.stderr,
-        )
+    if not _validate_config_key(key):
         return 2
     value = args.value.strip()
     if not value:
@@ -1944,20 +2013,44 @@ def cmd_config_set(args) -> int:
         return 2
 
     target = _writable_config_path()
-    data: dict = {}
-    if target.exists():
-        try:
-            loaded = json.loads(target.read_text(encoding="utf-8"))
-        except (json.JSONDecodeError, UnicodeDecodeError) as exc:
-            raise ValueError(f"config file {target} is not valid JSON: {exc}") from exc
-        if not isinstance(loaded, dict):
-            raise ValueError(f"config file {target} must contain a JSON object")
-        data = loaded
-
+    data = _read_config_data(target)
     data[key] = value
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    _write_config_data(target, data)
     print(f"Set {key} to {value} in {target}.")
+    return 0
+
+
+def cmd_config_unset(args) -> int:
+    """Remove a `store` or `session` setting from the config file.
+
+    The key is removed from every config file that sets it (the
+    project-local file and the global one), so `config show` afterwards
+    no longer reports it as coming from the config file instead of
+    revealing a lower-precedence value. Other keys, including unknown
+    ones, are kept. Unsetting a key that is not set anywhere prints a
+    clear message, exits 0 and changes nothing.
+    """
+    key = args.key
+    if not _validate_config_key(key):
+        return 2
+
+    # Read every config file before writing any, so an invalid file
+    # fails cleanly with nothing changed.
+    updates = []
+    for path in config_file_paths():
+        if not path.exists():
+            continue
+        data = _read_config_data(path)
+        if key in data:
+            del data[key]
+            updates.append((path, data))
+
+    if not updates:
+        print(f"{key} is not set in the config file; nothing to unset.")
+        return 0
+    for path, data in updates:
+        _write_config_data(path, data)
+        print(f"Unset {key} in {path}.")
     return 0
 
 
@@ -2530,6 +2623,12 @@ def build_parser() -> argparse.ArgumentParser:
     wp = ws.add_parser("list", help="List workspaces, marking the current one with *.")
     wp.set_defaults(func=cmd_workspace_list)
 
+    wp = ws.add_parser("current", help="Print the current workspace and its store path.")
+    wp.add_argument(
+        "--json", action="store_true", help="Print the current workspace as single-line JSON."
+    )
+    wp.set_defaults(func=cmd_workspace_current)
+
     wp = ws.add_parser("remove", help="Remove a named workspace from the config.")
     wp.add_argument("name", help="Workspace name to remove.")
     wp.set_defaults(func=cmd_workspace_remove)
@@ -2548,6 +2647,10 @@ def build_parser() -> argparse.ArgumentParser:
     cp.add_argument("key", help="Config key to set ('store' or 'session').")
     cp.add_argument("value", help="Value to save.")
     cp.set_defaults(func=cmd_config_set)
+
+    cp = cfg.add_parser("unset", help="Remove store or session from the config file.")
+    cp.add_argument("key", help="Config key to unset ('store' or 'session').")
+    cp.set_defaults(func=cmd_config_unset)
     p = sub.add_parser(
         "tui",
         help="Browse notes in an interactive terminal UI.",
