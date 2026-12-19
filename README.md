@@ -92,8 +92,11 @@ python -m agent_memory show a1b2c3d4
 python -m agent_memory show a1b2c3d4 --format text
 # fixed login bug
 
-# Read a note from standard input or assign a UTC date
+# Read a note from standard input, from a UTF-8 file, or assign a UTC date.
+# --from-file works the same on Windows; a missing or empty file, or giving
+# both a text argument and --from-file, fails with exit code 2.
 printf '%s\n' "login review notes" | python -m agent_memory remember --stdin --tags auth --session auth
+python -m agent_memory remember --from-file notes.txt --tags auth --session auth
 python -m agent_memory remember "login rollout" --date 2026-11-25 --tags auth --session auth
 
 # Find it later by keyword (text + tags, best match first)
@@ -431,12 +434,18 @@ agent-memory workspace use myproject
 agent-memory workspace list
 #   default (.agent-memory/memory.jsonl)
 # * myproject (/home/user/projects/myproject/.agent-memory/memory.jsonl)
+agent-memory workspace current
+# myproject (store: /home/user/projects/myproject/.agent-memory/memory.jsonl)
+agent-memory workspace current --json
+# {"workspace": "myproject", "store": "/home/user/projects/myproject/.agent-memory/memory.jsonl"}
 agent-memory workspace use default
 agent-memory workspace remove myproject
 # Removed workspace myproject.
 ```
 
 `workspace remove` only unregisters a workspace; it does not delete the store file. Switch to another workspace before removing the active one.
+
+`workspace current` prints the configured current workspace and its store, for scripts and prompts that should not have to parse `workspace list`; `--json` prints the same information as single-line JSON. It reports the workspace selection only, so a `--store` flag or `AGENT_MEMORY_STORE` override does not change its output (use `config show` for the effective store). When no workspace is configured as current - the implicit `default` with no entry of its own - it prints `No current workspace configured.` and exits 0, and `--json` prints `{"workspace": null, "store": null}`. An explicitly configured `default` workspace is reported with its saved store.
 
 The current workspace is marked with `*`. Commands that use a store, such as `remember`, `recall`, `list`, and `mcp`, use the selected workspace's store unless you pass `--store PATH` or set `AGENT_MEMORY_STORE`. Switch back with `agent-memory workspace use default`. Re-adding a name updates its store. If `default` has no explicit store, commands fall back to the [config file](#config-file) and then the built-in path.
 
@@ -466,7 +475,10 @@ Inspect the effective settings and update the config file from the CLI:
 python -m agent_memory config show
 python -m agent_memory config set session work
 python -m agent_memory config set store ~/.local/share/agent-memory/memory.jsonl
+python -m agent_memory config unset session
 ```
+
+`config unset <key>` removes `store` or `session` from every config file that sets it (project-local and global), so `config show` afterwards reports the default (or the next source in precedence order) instead of the config file. Unsetting a key that is not set prints a clear message, exits with code 0 and changes nothing; an unknown key fails with exit code 2.
 
 ## Terminal UI
 
