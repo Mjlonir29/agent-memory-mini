@@ -915,6 +915,93 @@ def test_cli_remember_stdin_with_text_fails(tmp_path):
     assert "--stdin cannot be used with a text argument" in r.stderr
 
 
+@pytest.mark.parametrize(
+    ("template", "text", "expected_text", "expected_tags"),
+    [
+        (
+            "decision",
+            "use sqlite for the prototype",
+            "Decision: use sqlite for the prototype\nContext:\nRationale:",
+            ["decision"],
+        ),
+        (
+            "bug",
+            "login fails on empty password",
+            "Bug: login fails on empty password\nSteps to reproduce:\nExpected:\nActual:",
+            ["bug"],
+        ),
+        (
+            "meeting",
+            "weekly sync",
+            "Meeting: weekly sync\nAttendees:\nDecisions:\nAction items:",
+            ["meeting"],
+        ),
+    ],
+)
+def test_cli_remember_template_structures_text_and_applies_default_tags(
+    tmp_path, template, text, expected_text, expected_tags
+):
+    r = _run(tmp_path, "remember", "--template", template, text)
+    assert r.returncode == 0, r.stderr
+    record = json.loads(r.stdout)
+    assert record["text"] == expected_text
+    assert record["tags"] == expected_tags
+
+
+def test_cli_remember_template_tags_override_default_tags(tmp_path):
+    r = _run(
+        tmp_path,
+        "remember",
+        "--template",
+        "decision",
+        "use sqlite for the prototype",
+        "--tags",
+        "db,prototype",
+    )
+    assert r.returncode == 0, r.stderr
+    record = json.loads(r.stdout)
+    assert record["text"].startswith("Decision: use sqlite")
+    assert record["tags"] == ["db", "prototype"]
+
+
+def test_cli_remember_template_name_is_case_insensitive(tmp_path):
+    r = _run(tmp_path, "remember", "--template", "Bug", "login fails")
+    assert r.returncode == 0, r.stderr
+    assert json.loads(r.stdout)["tags"] == ["bug"]
+
+
+def test_cli_remember_template_list_shows_templates_and_saves_nothing(tmp_path):
+    r = _run(tmp_path, "remember", "--template", "list")
+    assert r.returncode == 0, r.stderr
+    for name in ("decision", "bug", "meeting"):
+        assert name in r.stdout
+    assert "Decision: <text>" in r.stdout
+    assert not (tmp_path / "memory.jsonl").exists()
+
+
+def test_cli_remember_template_list_with_text_fails(tmp_path):
+    r = _run(tmp_path, "remember", "--template", "list", "some text")
+    assert r.returncode == 2
+    assert "--template list" in r.stderr
+    assert not (tmp_path / "memory.jsonl").exists()
+
+
+def test_cli_remember_unknown_template_fails_listing_valid_names(tmp_path):
+    r = _run(tmp_path, "remember", "--template", "diary", "dear diary")
+    assert r.returncode == 2
+    assert "unknown template 'diary'" in r.stderr
+    for name in ("decision", "bug", "meeting"):
+        assert name in r.stderr
+    assert not (tmp_path / "memory.jsonl").exists()
+
+
+def test_cli_remember_template_empty_text_fails(tmp_path):
+    r = _run(tmp_path, "remember", "--template", "decision", "   ")
+    assert r.returncode == 2
+    assert "empty" in r.stderr
+    assert not (tmp_path / "memory.jsonl").exists()
+
+
 def test_cli_forget_dry_run_leaves_record(tmp_path):
     r = _run(tmp_path, "remember", "fixed login bug", "--tags", "bug,auth")
     record = json.loads(r.stdout)

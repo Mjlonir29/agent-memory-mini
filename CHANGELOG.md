@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Structure recurring notes with `agent-memory remember --template decision|bug|meeting`: the template puts the text on its first line, adds headings to fill in later, and applies its default tag unless `--tags` overrides it. `remember --template list` shows the templates and saves nothing, and an unknown template name fails with exit code 2 listing the valid names (#221).
 - Write a store backup to a chosen path with `agent-memory backup --out FILE`, creating parent directories and refusing to overwrite an existing file unless `--force` is passed (#217).
 - Export a plain list of notes with timestamps, sessions, tags and text using `export --format markdown` (#212).
 - Filter notes by date before ranking with `agent-memory search --days`, `--after` and `--before`. As in `list` and `recall`, `--days` sets an inclusive lower bound and keeps future-dated notes (#214).

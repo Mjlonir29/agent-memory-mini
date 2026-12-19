@@ -87,6 +87,15 @@ python -m agent_memory remember "fixed login bug" --tags bug,auth
 python -m agent_memory remember "fixed login bug" --tags bug
 # warning: duplicate of a1b2c3d4 saved at 2026-12-05T02:00:00+00:00 (2 hours ago)
 
+# Structure a recurring note shape with a built-in template (decision, bug
+# or meeting). The template puts your text on its first line, adds headings
+# to fill in later with edit, and applies its default tag unless --tags
+# overrides it. --template list shows the templates and saves nothing; an
+# unknown template name fails with the valid names listed.
+python -m agent_memory remember --template decision "use sqlite for the prototype"
+# text: "Decision: use sqlite for the prototype\nContext:\nRationale:", tags: ["decision"]
+python -m agent_memory remember --template list
+
 # Read one note back by id (full record as JSON), or just its text
 python -m agent_memory show a1b2c3d4
 python -m agent_memory show a1b2c3d4 --format text

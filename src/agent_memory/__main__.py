@@ -2,6 +2,7 @@
 
 Usage:
   python -m agent_memory remember "fixed login bug" --tags bug,auth
+  python -m agent_memory remember --template decision "use sqlite for the prototype"
   python -m agent_memory recall "login bug"
   python -m agent_memory search "login bug"
   python -m agent_memory list --limit 10
@@ -70,6 +71,7 @@ from . import retention as retention_mod
 from . import search as search_mod
 from . import store as store_mod
 from . import summary as summary_mod
+from . import templates as templates_mod
 from . import tui as tui_mod
 from . import workspaces as workspaces_mod
 
@@ -346,6 +348,27 @@ def _format_age(stamp: str) -> str:
 
 
 def cmd_remember(args) -> int:
+    template = None
+    if args.template is not None:
+        name = args.template.strip().lower()
+        if name == "list":
+            if args.text is not None or args.stdin:
+                print(
+                    "error: --template list shows the templates and does not take note text",
+                    file=sys.stderr,
+                )
+                return 2
+            print(templates_mod.format_template_list())
+            return 0
+        template = templates_mod.NOTE_TEMPLATES.get(name)
+        if template is None:
+            print(
+                f"error: unknown template {args.template!r}; valid templates are: "
+                f"{templates_mod.valid_template_names()} "
+                "(use --template list to show them)",
+                file=sys.stderr,
+            )
+            return 2
     store_path = _store_path(args)
     passphrase = _passphrase_for(store_path)
     if args.stdin and args.text is not None:
@@ -392,6 +415,17 @@ def cmd_remember(args) -> int:
             print(f"error: no unique note with id {args.supersedes!r}", file=sys.stderr)
             return 2
         supersedes = target["id"]
+    if not text.strip():
+        print("error: note text must not be empty", file=sys.stderr)
+        return 2
+    if template is not None:
+        text = template.render(text)
+    if args.tags is not None:
+        tags = args.tags.split(",")
+    elif template is not None:
+        tags = list(template.tags)
+    else:
+        tags = []
     if not args.no_duplicate_check:
         duplicate = store_mod.find_recent_duplicate(
             store_mod.load_all(store_path, passphrase=passphrase), text
@@ -406,7 +440,7 @@ def cmd_remember(args) -> int:
         record = store_mod.append(
             store_path,
             text,
-            tags=args.tags.split(",") if args.tags else [],
+            tags=tags,
             session=_default_session(args, default="default"),
             timestamp=timestamp,
             policy_key=args.policy_key,
@@ -2063,7 +2097,19 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("remember", help="Save a note.")
     p.add_argument("text", nargs="?", default=None)
-    p.add_argument("--tags", default="")
+    p.add_argument(
+        "--tags",
+        default=None,
+        help="Tags, comma-separated. With --template, overrides the template's default tags.",
+    )
+    p.add_argument(
+        "--template",
+        default=None,
+        metavar="NAME",
+        help="Structure the note with a built-in template (decision, bug, meeting) and "
+        "apply its default tags unless --tags is given. "
+        "Use --template list to show the templates.",
+    )
     p.add_argument(
         "--session",
         default=None,
