@@ -6,6 +6,8 @@ Usage:
   python -m agent_memory search "login bug"
   python -m agent_memory list --limit 10
   python -m agent_memory summary --days 7
+  python -m agent_memory stats
+  python -m agent_memory stats --days 30 --json
   python -m agent_memory count
   python -m agent_memory sessions
   python -m agent_memory sessions prune --older-than 30d --dry-run
@@ -735,6 +737,21 @@ def cmd_count(args) -> int:
     if args.days is not None:
         records = summary_mod.recent_records(records, args.days)
     print(json.dumps({"count": len(records)}, ensure_ascii=False))
+    return 0
+
+
+def cmd_stats(args) -> int:
+    if args.days is not None and args.days < 1:
+        print("error: --days must be a positive integer", file=sys.stderr)
+        return 2
+    store_path = _store_path(args)
+    records = store_mod.load_all(store_path, passphrase=_passphrase_for(store_path))
+    try:
+        store_size = store_path.stat().st_size
+    except OSError:
+        store_size = 0
+    result = summary_mod.store_stats(records, days=args.days, store_size_bytes=store_size)
+    _print_json(result, single_line=args.json)
     return 0
 
 
@@ -2237,6 +2254,16 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--tag", default=None, help="Only count notes having this tag.")
     p.add_argument("--days", type=int, help="Only count notes from the last N days.")
     p.set_defaults(func=cmd_count)
+
+    p = sub.add_parser("stats", help="Show store insights: totals, sessions, tags and size.")
+    p.add_argument(
+        "--days",
+        type=int,
+        help="Only count notes timestamped in the last N days, including future dates, "
+        "and show notes per day in that window.",
+    )
+    p.add_argument("--json", action="store_true", help="Print the JSON result on one line.")
+    p.set_defaults(func=cmd_stats)
 
     p = sub.add_parser("sessions", help="List sessions and their note counts.")
     p.add_argument(

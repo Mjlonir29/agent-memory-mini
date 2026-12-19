@@ -1,0 +1,200 @@
+"""Tests for `agent-memory stats` (#219): CLI behaviour and the pure counts."""
+
+import json
+import os
+import subprocess
+import sys
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from agent_memory import summary as summary_mod
+
+
+def _run(tmp_path, *args):
+    store = tmp_path / "memory.jsonl"
+    return subprocess.run(
+        [sys.executable, "-m", "agent_memory", "--store", str(store), *args],
+        capture_output=True,
+        text=True,
+        cwd=".",
+        env=dict(os.environ),
+        check=False,
+    )
+
+
+def _write_store(tmp_path, records):
+    store = tmp_path / "memory.jsonl"
+    store.write_text(
+        "".join(json.dumps(record) + "\n" for record in records),
+        encoding="utf-8",
+    )
+    return store
+
+
+def _record(record_id, timestamp, session="default", tags=(), **extra):
+    record = {
+        "id": record_id,
+        "timestamp": timestamp,
+        "session": session,
+        "text": f"note {record_id}",
+        "tags": list(tags),
+    }
+    record.update(extra)
+    return record
+
+
+@pytest.mark.parametrize("create_file", [False, True], ids=["missing-file", "zero-byte-file"])
+def test_stats_empty_store_prints_zeros_and_exits_zero(tmp_path, create_file):
+    if create_file:
+        (tmp_path / "memory.jsonl").touch()
+    result = _run(tmp_path, "stats")
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == {
+        "days": None,
+        "total_notes": 0,
+        "sessions": 0,
+        "tags": 0,
+        "decision_notes": 0,
+        "oldest": None,
+        "newest": None,
+        "store_size_bytes": 0,
+        "by_session": {},
+        "by_tag": {},
+        "notes_per_day": {},
+    }
+
+
+def test_stats_reports_totals_sessions_tags_decisions_dates_and_size(tmp_path):
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    oldest = now - timedelta(days=10)
+    middle = now - timedelta(days=2)
+    store = _write_store(
+        tmp_path,
+        [
+            _record("a1", oldest.isoformat(), session="auth", tags=["Bug", "auth"]),
+            _record(
+                "b2",
+                middle.isoformat(),
+                session="auth",
+                tags=["bug"],
+                policy_key="login.rate_limit",
+                scope="all",
+            ),
+            _record("c3", now.isoformat(), session="web", tags=["ui"]),
+        ],
+    )
+    result = _run(tmp_path, "stats")
+    assert result.returncode == 0, result.stderr
+    stats = json.loads(result.stdout)
+    assert stats["days"] is None
+    assert stats["total_notes"] == 3
+    assert stats["sessions"] == 2
+    assert stats["tags"] == 3
+    assert stats["decision_notes"] == 1
+    assert stats["oldest"] == oldest.isoformat()
+    assert stats["newest"] == now.isoformat()
+    assert stats["store_size_bytes"] == store.stat().st_size
+    assert stats["store_size_bytes"] > 0
+    assert stats["by_session"] == {"auth": 2, "web": 1}
+    assert stats["by_tag"] == {"bug": 2, "auth": 1, "ui": 1}
+    assert stats["notes_per_day"] == {
+        oldest.date().isoformat(): 1,
+        middle.date().isoformat(): 1,
+        now.date().isoformat(): 1,
+    }
+
+
+def test_stats_days_limits_counts_and_shows_notes_per_day(tmp_path):
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    recent = now - timedelta(days=1)
+    store = _write_store(
+        tmp_path,
+        [
+            _record(
+                "old1",
+                (now - timedelta(days=30)).isoformat(),
+                session="old-session",
+                tags=["old-tag"],
+                policy_key="old.key",
+            ),
+            _record("new1", recent.isoformat(), session="auth", tags=["bug"]),
+            _record("new2", now.isoformat(), session="auth", tags=["bug", "ui"]),
+        ],
+    )
+    result = _run(tmp_path, "stats", "--days", "7")
+    assert result.returncode == 0, result.stderr
+    stats = json.loads(result.stdout)
+    assert stats["days"] == 7
+    assert stats["total_notes"] == 2
+    assert stats["sessions"] == 1
+    assert stats["tags"] == 2
+    assert stats["decision_notes"] == 0
+    assert stats["oldest"] == recent.isoformat()
+    assert stats["newest"] == now.isoformat()
+    # The file size is the whole store, not just the window.
+    assert stats["store_size_bytes"] == store.stat().st_size
+    assert stats["by_session"] == {"auth": 2}
+    assert stats["notes_per_day"] == {
+        recent.date().isoformat(): 1,
+        now.date().isoformat(): 1,
+    }
+
+
+def test_stats_json_prints_same_data_on_one_line(tmp_path):
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    _write_store(tmp_path, [_record("a1", now.isoformat(), tags=["bug"])])
+    pretty = _run(tmp_path, "stats", "--days", "7")
+    compact = _run(tmp_path, "stats", "--days", "7", "--json")
+    assert pretty.returncode == 0, pretty.stderr
+    assert compact.returncode == 0, compact.stderr
+    assert len(pretty.stdout.splitlines()) > 1
+    assert len(compact.stdout.splitlines()) == 1
+    assert json.loads(compact.stdout) == json.loads(pretty.stdout)
+
+
+@pytest.mark.parametrize("days", ["0", "-1"])
+def test_stats_rejects_non_positive_days(tmp_path, days):
+    result = _run(tmp_path, "stats", "--days", days)
+    assert result.returncode == 2
+    assert "--days must be a positive integer" in result.stderr
+
+
+def test_stats_rejects_non_integer_days(tmp_path):
+    result = _run(tmp_path, "stats", "--days", "soon")
+    assert result.returncode == 2
+    assert "invalid int value" in result.stderr
+
+
+def test_store_stats_counts_unparseable_and_naive_timestamps_safely():
+    now = datetime(2026, 12, 19, 12, 0, tzinfo=timezone.utc)
+    records = [
+        _record("a1", "not-a-timestamp", session="", tags=[" Bug "], policy_key="  "),
+        _record("b2", "2026-12-18T09:00:00", session="auth", tags=["bug"]),
+        _record(
+            "c3",
+            "2026-12-20T09:00:00+00:00",
+            session="auth",
+            tags=[],
+            policy_key="login.rate_limit",
+        ),
+    ]
+    stats = summary_mod.store_stats(records, store_size_bytes=123, now=now)
+    assert stats["total_notes"] == 3
+    assert stats["sessions"] == 2
+    assert stats["by_session"] == {"auth": 2, "default": 1}
+    assert stats["tags"] == 1
+    assert stats["decision_notes"] == 1
+    # The unparseable note counts in the total but has no date to report;
+    # the naive timestamp is read as UTC.
+    assert stats["oldest"] == "2026-12-18T09:00:00+00:00"
+    assert stats["newest"] == "2026-12-20T09:00:00+00:00"
+    assert stats["notes_per_day"] == {"2026-12-18": 1, "2026-12-20": 1}
+    assert stats["store_size_bytes"] == 123
+
+    # In a --days window the unparseable note drops out, while the
+    # future-dated note stays, matching `list --days`.
+    windowed = summary_mod.store_stats(records, days=7, store_size_bytes=123, now=now)
+    assert windowed["total_notes"] == 2
+    assert windowed["decision_notes"] == 1
+    assert windowed["notes_per_day"] == {"2026-12-18": 1, "2026-12-20": 1}
