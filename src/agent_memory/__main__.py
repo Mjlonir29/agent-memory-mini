@@ -569,8 +569,35 @@ def _cmd_init_git(args, store_path: Path, message: str) -> int:
 
 
 def cmd_sync(args) -> int:
+    if args.json and not args.status:
+        print("error: --json needs --status", file=sys.stderr)
+        return 2
     try:
-        print(gitsync_mod.sync_store(_store_path(args)))
+        if args.status:
+            status = gitsync_mod.sync_status(_store_path(args))
+            if args.json:
+                print(json.dumps(status))
+            else:
+                branch = status["branch"] or "(detached HEAD)"
+                if status["remote"]:
+                    remote = f"{status['remote']} (last fetched)"
+                elif status["has_remote"]:
+                    remote = "origin (no remote branch yet)"
+                else:
+                    remote = "none configured"
+                ahead = "unknown" if status["ahead"] is None else status["ahead"]
+                behind = "unknown" if status["behind"] is None else status["behind"]
+                if status["clean"]:
+                    tree = "clean"
+                else:
+                    tree = f"dirty ({status['changed_files']} changed file(s))"
+                print(f"Branch: {branch}")
+                print(f"Remote: {remote}")
+                print(f"Ahead: {ahead}")
+                print(f"Behind: {behind}")
+                print(f"Working tree: {tree}")
+        else:
+            print(gitsync_mod.sync_store(_store_path(args)))
     except gitsync_mod.GitError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
@@ -2059,6 +2086,17 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_decrypt)
 
     p = sub.add_parser("sync", help="Pull and push a git-backed store (needs init --git).")
+    p.add_argument(
+        "--status",
+        action="store_true",
+        help="Report branch, ahead/behind versus the remote, and whether "
+        "the working tree is clean, without pulling or pushing.",
+    )
+    p.add_argument(
+        "--json",
+        action="store_true",
+        help="Print the --status result as single-line JSON (needs --status).",
+    )
     p.set_defaults(func=cmd_sync)
 
     p = sub.add_parser("remember", help="Save a note.")

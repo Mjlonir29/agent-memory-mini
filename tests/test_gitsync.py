@@ -32,6 +32,7 @@ def _run(tmp_path, *args, store_path=None, cwd=None, env=None):
         text=True,
         cwd=str(cwd or tmp_path),
         env=run_env,
+        input="",
         check=False,
     )
 
@@ -440,7 +441,7 @@ def test_sync_push_failure_reports_a_clear_error(tmp_path):
     assert "push" in result.stderr
 
 
-@pytest.mark.parametrize("command", [["init", "--git"], ["sync"]])
+@pytest.mark.parametrize("command", [["init", "--git"], ["sync"], ["sync", "--status"]])
 def test_git_not_installed_fails_with_a_clear_error(tmp_path, command):
     _run(tmp_path, "init", "--git")  # set up a git-backed store with git present
     empty_dir = tmp_path / "empty-bin"
@@ -448,6 +449,105 @@ def test_git_not_installed_fails_with_a_clear_error(tmp_path, command):
     result = _run(tmp_path, *command, env={"PATH": str(empty_dir)})
     assert result.returncode != 0
     assert "git is not installed" in result.stderr
+
+
+def test_sync_status_reports_branch_ahead_behind_and_clean(tmp_path):
+    remote = _bare_remote(tmp_path)
+    _run(tmp_path, "init", "--git", "--remote", str(remote))
+    _remember(tmp_path, "synced note")
+    assert _run(tmp_path, "sync").returncode == 0
+    repo = tmp_path / ".agent-memory"
+    branch = _git(repo, "branch", "--show-current").stdout.strip()
+    result = _run(tmp_path, "sync", "--status")
+    assert result.returncode == 0, result.stderr
+    assert f"Branch: {branch}" in result.stdout
+    assert f"Remote: origin/{branch}" in result.stdout
+    assert "Ahead: 0" in result.stdout
+    assert "Behind: 0" in result.stdout
+    assert "Working tree: clean" in result.stdout
+    # A new write auto-commits, so the store is now one commit ahead.
+    _remember(tmp_path, "unsynced note")
+    result = _run(tmp_path, "sync", "--status", "--json")
+    assert result.returncode == 0, result.stderr
+    assert len(result.stdout.strip().splitlines()) == 1
+    status = json.loads(result.stdout)
+    assert status["branch"] == branch
+    assert status["remote"] == f"origin/{branch}"
+    assert status["ahead"] == 1
+    assert status["behind"] == 0
+    assert status["clean"] is True
+    assert status["changed_files"] == 0
+
+
+def test_sync_status_reports_behind_and_dirty_without_changing_anything(tmp_path):
+    remote = _bare_remote(tmp_path)
+    _run(tmp_path, "init", "--git", "--remote", str(remote))
+    _remember(tmp_path, "first note")
+    assert _run(tmp_path, "sync").returncode == 0
+    clone = tmp_path / "clone"
+    subprocess.run(["git", "clone", "-q", str(remote), str(clone)], check=True, input="")
+    clone_store = clone / "memory.jsonl"
+    _remember(tmp_path, "second note")
+    assert _run(tmp_path, "sync").returncode == 0
+    # Status never fetches, so fetch by hand to make the remote branch known.
+    _git(clone, "fetch", "-q", "origin")
+    (clone / "scratch.txt").write_text("uncommitted", encoding="utf-8")
+    commits_before = _commit_count(clone)
+    result = _run(tmp_path, "sync", "--status", "--json", store_path=clone_store)
+    assert result.returncode == 0, result.stderr
+    status = json.loads(result.stdout)
+    assert status["ahead"] == 0
+    assert status["behind"] == 1
+    assert status["clean"] is False
+    assert status["changed_files"] == 1
+    # Nothing was pulled, pushed, or committed by asking for status.
+    assert _commit_count(clone) == commits_before
+    assert _notes(clone_store) == ["first note"]
+    assert "scratch.txt" in _git(clone, "status", "--porcelain").stdout
+
+
+def test_sync_status_without_git_backed_store_matches_sync_error(tmp_path):
+    _run(tmp_path, "init")
+    sync_result = _run(tmp_path, "sync")
+    status_result = _run(tmp_path, "sync", "--status")
+    assert status_result.returncode == 1
+    assert status_result.stderr == sync_result.stderr
+    assert "init --git" in status_result.stderr
+
+
+def test_sync_status_without_a_remote_reports_unknown_counts(tmp_path):
+    _run(tmp_path, "init", "--git")
+    result = _run(tmp_path, "sync", "--status", "--json")
+    assert result.returncode == 0, result.stderr
+    status = json.loads(result.stdout)
+    assert status["has_remote"] is False
+    assert status["remote"] is None
+    assert status["ahead"] is None
+    assert status["behind"] is None
+    assert status["clean"] is True
+    human = _run(tmp_path, "sync", "--status")
+    assert "Remote: none configured" in human.stdout
+    assert "Ahead: unknown" in human.stdout
+
+
+def test_sync_status_before_first_push_counts_local_commits_as_ahead(tmp_path):
+    remote = _bare_remote(tmp_path)
+    _run(tmp_path, "init", "--git", "--remote", str(remote))
+    _remember(tmp_path, "not pushed yet")
+    result = _run(tmp_path, "sync", "--status", "--json")
+    assert result.returncode == 0, result.stderr
+    status = json.loads(result.stdout)
+    assert status["has_remote"] is True
+    assert status["remote"] is None
+    assert status["ahead"] == 2  # initial commit plus the remember commit
+    assert status["behind"] == 0
+
+
+def test_sync_json_without_status_is_an_error(tmp_path):
+    _run(tmp_path, "init", "--git")
+    result = _run(tmp_path, "sync", "--json")
+    assert result.returncode == 2
+    assert "--json needs --status" in result.stderr
 
 
 def test_mcp_remember_commits_when_git_backed(tmp_path):
