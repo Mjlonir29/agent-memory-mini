@@ -9,6 +9,8 @@ Usage:
   python -m agent_memory count
   python -m agent_memory sessions
   python -m agent_memory sessions prune --older-than 30d --dry-run
+  python -m agent_memory tags rename logins login --dry-run
+  python -m agent_memory tags rename logins login
   python -m agent_memory import notes.jsonl
   python -m agent_memory restore backup-2026-12-05T120000.jsonl --yes
   python -m agent_memory forget a1b2c3d4
@@ -829,6 +831,45 @@ def cmd_tags(args) -> int:
     elif args.sort == "name":
         counts = dict(sorted(counts.items(), key=lambda item: item[0]))
     _print_json(counts)
+    return 0
+
+
+def cmd_tags_rename(args) -> int:
+    # --session and --sort belong to listing tags; a rename always covers
+    # every note in the store, so refuse them instead of ignoring them.
+    if getattr(args, "session", None) or getattr(args, "sort", None):
+        print(
+            "error: --session and --sort only apply to listing tags; tags rename covers every note",
+            file=sys.stderr,
+        )
+        return 2
+    old_names = store_mod.normalize_tags([args.old_tag])
+    new_names = store_mod.normalize_tags([args.new_tag])
+    if not old_names or not new_names:
+        print("error: tag names must not be empty", file=sys.stderr)
+        return 2
+    old, new = old_names[0], new_names[0]
+    store_path = _store_path(args)
+    passphrase = _passphrase_for(store_path)
+    if old == new:
+        records = store_mod.load_all(store_path, passphrase=passphrase)
+        if not any(isinstance(r.get("tags"), list) and old in r["tags"] for r in records):
+            print(f"No notes tagged '{old}'; nothing renamed.")
+            return 0
+        print(f"Tag '{old}' is already named '{new}'; no notes changed.")
+        return 0
+    changed = store_mod.rename_tag(
+        store_path, old, new, passphrase=passphrase, dry_run=args.dry_run
+    )
+    noun = "note" if changed == 1 else "notes"
+    if changed == 0:
+        print(f"No notes tagged '{old}'; nothing renamed.")
+        return 0
+    if args.dry_run:
+        print(f"Would rename tag '{old}' to '{new}' on {changed} {noun}.")
+        return 0
+    _maybe_commit_store(store_path, f"tags rename {old} to {new}")
+    print(f"Renamed tag '{old}' to '{new}' on {changed} {noun}.")
     return 0
 
 
@@ -2268,7 +2309,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--yes", action="store_true", help="Confirm deletion without prompting.")
     sp.set_defaults(func=cmd_sessions_prune)
 
-    p = sub.add_parser("tags", help="List tags and their note counts.")
+    p = sub.add_parser("tags", help="List tags and their note counts, or rename a tag.")
     p.add_argument(
         "--session",
         default=None,
@@ -2281,6 +2322,19 @@ def build_parser() -> argparse.ArgumentParser:
         help="Order tags by count (highest first) or name.",
     )
     p.set_defaults(func=cmd_tags)
+    tag_sub = p.add_subparsers(dest="tags_command")
+    tp = tag_sub.add_parser(
+        "rename",
+        help="Rename a tag on every note (renaming into an existing tag merges them).",
+    )
+    tp.add_argument("old_tag", help="Tag to rename, e.g. logins.")
+    tp.add_argument("new_tag", help="New tag name, e.g. login.")
+    tp.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Print how many notes would change, without changing anything.",
+    )
+    tp.set_defaults(func=cmd_tags_rename)
 
     p = sub.add_parser(
         "export", help="Export notes as CSV, JSONL, JSON, Markdown or a handoff brief."

@@ -333,6 +333,57 @@ def delete_by_tag(store_path: Path, tag: str, passphrase: str | None = None) -> 
     return deleted
 
 
+def rename_tag(
+    store_path: Path,
+    old_tag: str,
+    new_tag: str,
+    passphrase: str | None = None,
+    dry_run: bool = False,
+) -> int:
+    """Rename *old_tag* to *new_tag* on every record. Returns the changed count.
+
+    Both names go through normalize_tags, so matching is case-insensitive
+    and ignores surrounding whitespace, and the new name is stored in its
+    canonical form. Renaming into a tag a note already carries merges the
+    two: the note keeps one copy of the new tag. With *dry_run* the count
+    that would change is returned and nothing is written. A missing tag,
+    a missing store, or a rename to the same normalized name changes
+    nothing and returns 0, without rewriting the file. Raises ValueError
+    when either name is empty after normalization.
+
+    A real rename is one locked read-modify-write, like delete: the store
+    lock is held from loading to writing, so a concurrent append cannot be
+    lost. An encrypted store needs its passphrase and stays encrypted; a
+    missing or wrong passphrase raises before anything is written.
+    """
+    old_names = normalize_tags([old_tag])
+    new_names = normalize_tags([new_tag])
+    if not old_names or not new_names:
+        raise ValueError("tag names must not be empty")
+    old, new = old_names[0], new_names[0]
+    if old == new:
+        return 0
+
+    def apply(records: list) -> int:
+        changed = 0
+        for record in records:
+            tags = record.get("tags")
+            if not isinstance(tags, list) or old not in tags:
+                continue
+            record["tags"] = normalize_tags([new if tag == old else tag for tag in tags])
+            changed += 1
+        return changed
+
+    if dry_run:
+        return apply(load_all(store_path, passphrase=passphrase))
+    with locking_mod.acquire(store_path):
+        records = load_all(store_path, passphrase=passphrase)
+        changed = apply(records)
+        if changed:
+            _write_all(store_path, records, passphrase=passphrase)
+    return changed
+
+
 def _write_encrypted(store_path: Path, records: list, passphrase: str) -> None:
     """Write *records* as one encryption envelope line."""
     store_path.parent.mkdir(parents=True, exist_ok=True)

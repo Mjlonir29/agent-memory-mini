@@ -167,6 +167,13 @@ python -m agent_memory search "login" --json   # one line, for scripts
 python -m agent_memory tags
 python -m agent_memory tags --session auth
 
+# Rename a tag on every note, for bulk tag cleanup; the changed count is
+# printed. Renaming into an existing tag merges them (a note carrying both
+# keeps one copy), names are normalized like on remember, and a missing tag
+# prints a clear message and exits 0. Preview first with --dry-run
+python -m agent_memory tags rename logins login --dry-run
+python -m agent_memory tags rename logins login
+
 # Export everything as CSV (or one session)
 python -m agent_memory export --out notes.csv
 python -m agent_memory export --session auth --out auth-notes.csv

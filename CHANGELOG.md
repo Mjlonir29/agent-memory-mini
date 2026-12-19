@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Rename a tag on every note with `agent-memory tags rename <old> <new>` for bulk tag cleanup: the changed count is printed, renaming into an existing tag merges and deduplicates, `--dry-run` previews without changes, and a missing tag prints a clear message and exits with code 0 (#220).
 - Write a store backup to a chosen path with `agent-memory backup --out FILE`, creating parent directories and refusing to overwrite an existing file unless `--force` is passed (#217).
 - Export a plain list of notes with timestamps, sessions, tags and text using `export --format markdown` (#212).
 - Filter notes by date before ranking with `agent-memory search --days`, `--after` and `--before`. As in `list` and `recall`, `--days` sets an inclusive lower bound and keeps future-dated notes (#214).
