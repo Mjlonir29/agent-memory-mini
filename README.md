@@ -95,8 +95,11 @@ python -m agent_memory show a1b2c3d4
 python -m agent_memory show a1b2c3d4 --format text
 # fixed login bug
 
-# Read a note from standard input or assign a UTC date
+# Read a note from standard input, from a UTF-8 file, or assign a UTC date.
+# --from-file works the same on Windows; a missing or empty file, or giving
+# both a text argument and --from-file, fails with exit code 2.
 printf '%s\n' "login review notes" | python -m agent_memory remember --stdin --tags auth --session auth
+python -m agent_memory remember --from-file notes.txt --tags auth --session auth
 python -m agent_memory remember "login rollout" --date 2026-11-25 --tags auth --session auth
 
 # Find it later by keyword (text + tags, best match first)
@@ -225,6 +228,15 @@ python -m agent_memory summary --top 3
 
 # Save the summary as JSON as well as printing it
 python -m agent_memory summary --out summary.json
+
+# Store insights: total notes, sessions, tags, decision notes, oldest and
+# newest note, store file size, plus counts by session, tag and UTC day
+python -m agent_memory stats
+# Limit the counts to the last 30 days (notes per day covers that window;
+# the store file size is always the whole file)
+python -m agent_memory stats --days 30
+python -m agent_memory stats --json   # one line, for scripts
+# An empty store prints zeros (oldest/newest are null) and exits with code 0
 
 # Preview a date-based deletion without changing the store
 python -m agent_memory forget --before 2026-11-30 --dry-run
@@ -433,12 +445,18 @@ agent-memory workspace use myproject
 agent-memory workspace list
 #   default (.agent-memory/memory.jsonl)
 # * myproject (/home/user/projects/myproject/.agent-memory/memory.jsonl)
+agent-memory workspace current
+# myproject (store: /home/user/projects/myproject/.agent-memory/memory.jsonl)
+agent-memory workspace current --json
+# {"workspace": "myproject", "store": "/home/user/projects/myproject/.agent-memory/memory.jsonl"}
 agent-memory workspace use default
 agent-memory workspace remove myproject
 # Removed workspace myproject.
 ```
 
 `workspace remove` only unregisters a workspace; it does not delete the store file. Switch to another workspace before removing the active one.
+
+`workspace current` prints the configured current workspace and its store, for scripts and prompts that should not have to parse `workspace list`; `--json` prints the same information as single-line JSON. It reports the workspace selection only, so a `--store` flag or `AGENT_MEMORY_STORE` override does not change its output (use `config show` for the effective store). When no workspace is configured as current - the implicit `default` with no entry of its own - it prints `No current workspace configured.` and exits 0, and `--json` prints `{"workspace": null, "store": null}`. An explicitly configured `default` workspace is reported with its saved store.
 
 The current workspace is marked with `*`. Commands that use a store, such as `remember`, `recall`, `list`, and `mcp`, use the selected workspace's store unless you pass `--store PATH` or set `AGENT_MEMORY_STORE`. Switch back with `agent-memory workspace use default`. Re-adding a name updates its store. If `default` has no explicit store, commands fall back to the [config file](#config-file) and then the built-in path.
 
@@ -468,7 +486,10 @@ Inspect the effective settings and update the config file from the CLI:
 python -m agent_memory config show
 python -m agent_memory config set session work
 python -m agent_memory config set store ~/.local/share/agent-memory/memory.jsonl
+python -m agent_memory config unset session
 ```
+
+`config unset <key>` removes `store` or `session` from every config file that sets it (project-local and global), so `config show` afterwards reports the default (or the next source in precedence order) instead of the config file. Unsetting a key that is not set prints a clear message, exits with code 0 and changes nothing; an unknown key fails with exit code 2.
 
 ## Terminal UI
 
@@ -508,6 +529,8 @@ Use `--after` and `--before` to set inclusive UTC dates (`YYYY-MM-DD`). For exam
 The default output is indented JSON like `recall`, and `--json` prints the same result on one line. When nothing matches, search prints a clear `No notes found matching ...` message and exits with code 0. With `--json` it prints `[]` instead, so scripts always get JSON. A blank query, an invalid date or a non-positive value for `--days` or `--limit` fails with a clear error and exit code 2.
 
 **Summary.** Counts by tag, by session and by UTC day for the last N days (default 7), plus the 5 newest notes. It never invents content. With `--format markdown` the same counts print as Markdown headings and bullet lists instead of JSON.
+
+**Stats.** `stats` reports how the whole store is growing: total notes, distinct sessions and tags, decision notes (notes carrying a `policy_key`), the oldest and newest note timestamps, and the store file size in bytes, plus counts by session, by tag and by UTC day. It always covers the whole store, so a config file session does not narrow it. `--days N` limits every count to notes timestamped in the last N days, with the same inclusive lower bound as `list --days` (future-dated notes count, a note whose timestamp does not parse is left out of the window), and `notes_per_day` then covers that window; the store file size is still the whole file. The default output is indented JSON and `--json` prints the same data on one line. An empty store prints zeros with `oldest` and `newest` as null and exits with code 0; a non-positive `--days` fails with a clear error and exit code 2.
 
 **Compact.** `compact --before DATE` summarises notes dated strictly before the date (a note dated on the date itself is kept) into one extractive summary note per session, or per tag with `--group-by tag`. Each summary note lists the note texts it covers and records their ids in its text and in a `compacted_from` field, and it carries the `compacted` tag. The originals are copied to an archive file next to the store (`memory.archive.jsonl` for the default store) and stay in the live store unless `--delete-originals` is passed, so nothing is lost either way. `--dry-run` prints what would be compacted and changes nothing: alongside the per-group breakdown, the JSON report carries a flat `would_archive_count` and `would_archive_ids` for every original that would be archived, plus `would_delete_originals`, `would_delete_originals_count` and `would_delete_originals_ids` previewing the removal when `--delete-originals` is also passed (all empty or false without it, and when nothing matches). A note in several tag groups is still counted once in these flat lists, and `archived` stays 0 because nothing was written.
 
