@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Expose `search`, `count` and `tags` as MCP tools from `agent-memory mcp`, mirroring the CLI: `search` uses the CLI ranking with `session`, `tag`, `limit`, `days`, `after` and `before` arguments, `count` supports `session`, `tag` and `days` filters and returns `{"count": N}`, and `tags` returns tag counts with optional `session` and `sort` (`count` or `name`) arguments; invalid arguments return an MCP tool error (#222).
 - Write a store backup to a chosen path with `agent-memory backup --out FILE`, creating parent directories and refusing to overwrite an existing file unless `--force` is passed (#217).
 - Export a plain list of notes with timestamps, sessions, tags and text using `export --format markdown` (#212).
 - Filter notes by date before ranking with `agent-memory search --days`, `--after` and `--before`. As in `list` and `recall`, `--days` sets an inclusive lower bound and keeps future-dated notes (#214).

@@ -5,8 +5,9 @@ messages, as MCP stdio transports do: one JSON object per line on stdin,
 one JSON response per line on stdout. Nothing else is written to stdout,
 so a client can parse every line as a response.
 
-Tools: remember, recall, resolve, list, summary. Each tool mirrors the
-matching CLI command and returns the same JSON the CLI prints.
+Tools: remember, recall, search, resolve, list, summary, count, tags.
+Each tool mirrors the matching CLI command and returns the same JSON
+the CLI prints.
 
 Resources: memory://notes, memory://sessions and memory://tags return
 the same JSON as the matching CLI views, and memory://note/<id> returns
@@ -196,6 +197,40 @@ def _tool_recall(store_path, args, passphrase=None):
     return search_mod.recall(records, query, limit=limit, sort=sort, exact=exact)
 
 
+def _filter_session_tag(records, args):
+    session = _as_str(args.get("session"), "--session")
+    if session is not None:
+        records = [r for r in records if r.get("session") == session]
+    tag = _as_str(args.get("tag"), "--tag")
+    if tag is not None:
+        tag = tag.strip().lower()
+        records = [r for r in records if tag in {t.lower() for t in r.get("tags", [])}]
+    return records
+
+
+def _tool_search(store_path, args, passphrase=None):
+    query = args.get("query")
+    if not isinstance(query, str):
+        raise ToolError("search requires a query string")
+    if not query.strip():
+        raise ToolError("search query must not be empty")
+    limit = _as_int(args.get("limit", 10), "--limit")
+    days = args.get("days")
+    if days is not None:
+        days = _as_int(days, "--days")
+    after = None
+    if args.get("after") is not None:
+        after = _parse_day(args["after"], "--after")
+    before = None
+    if args.get("before") is not None:
+        before = _parse_day(args["before"], "--before")
+    records = _filter_session_tag(store_mod.load_all(store_path, passphrase=passphrase), args)
+    if days is not None:
+        records = summary_mod.recent_records(records, days)
+    records = summary_mod.filter_by_date(records, after, before)
+    return search_mod.search_text(records, query, limit=limit)
+
+
 def _tool_list(store_path, args, passphrase=None):
     limit = _as_int(args.get("limit", 10), "--limit")
     days = args.get("days")
@@ -226,6 +261,32 @@ def _tool_summary(store_path, args, passphrase=None):
     if session is not None:
         records = [r for r in records if r.get("session") == session]
     return summary_mod.summarise(records, days=days, top=top)
+
+
+def _tool_count(store_path, args, passphrase=None):
+    days = args.get("days")
+    if days is not None:
+        days = _as_int(days, "--days")
+    records = _filter_session_tag(store_mod.load_all(store_path, passphrase=passphrase), args)
+    if days is not None:
+        records = summary_mod.recent_records(records, days)
+    return {"count": len(records)}
+
+
+def _tool_tags(store_path, args, passphrase=None):
+    sort = args.get("sort")
+    if sort is not None and sort not in ("count", "name"):
+        raise ToolError("--sort must be 'count' or 'name'")
+    session = _as_str(args.get("session"), "--session")
+    records = store_mod.load_all(store_path, passphrase=passphrase)
+    if session is not None:
+        records = [r for r in records if r.get("session") == session]
+    counts = summary_mod.count_tags(records)
+    if sort == "count":
+        counts = dict(sorted(counts.items(), key=lambda item: (-item[1], item[0])))
+    elif sort == "name":
+        counts = dict(sorted(counts.items(), key=lambda item: item[0]))
+    return counts
 
 
 def _tool_resolve(store_path, args, passphrase=None):
@@ -329,6 +390,35 @@ TOOLS = [
         },
     },
     {
+        "name": "search",
+        "description": "Search note text, best match first (same ranking as the CLI).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "query": {
+                    "type": "string",
+                    "description": "Words to search for in note text, ignoring case.",
+                },
+                "limit": {"type": "integer", "description": "Max notes to return (default: 10)."},
+                "session": {"type": "string", "description": "Only search notes in this session."},
+                "tag": {"type": "string", "description": "Only search notes having this tag."},
+                "days": {
+                    "type": "integer",
+                    "description": "Only search notes from the last N days.",
+                },
+                "after": {
+                    "type": "string",
+                    "description": "Only search notes on or after YYYY-MM-DD.",
+                },
+                "before": {
+                    "type": "string",
+                    "description": "Only search notes on or before YYYY-MM-DD.",
+                },
+            },
+            "required": ["query"],
+        },
+    },
+    {
         "name": "resolve",
         "description": "Look up one decision at a point in time.",
         "inputSchema": {
@@ -401,6 +491,39 @@ TOOLS = [
                 "top": {
                     "type": "integer",
                     "description": "Limit by_tag and by_session to the top N entries.",
+                },
+            },
+        },
+    },
+    {
+        "name": "count",
+        "description": "Count notes, optionally filtered by session, tag or age.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "session": {"type": "string", "description": "Only count notes in this session."},
+                "tag": {"type": "string", "description": "Only count notes having this tag."},
+                "days": {
+                    "type": "integer",
+                    "description": "Only count notes from the last N days.",
+                },
+            },
+        },
+    },
+    {
+        "name": "tags",
+        "description": "List tags and their note counts.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "session": {
+                    "type": "string",
+                    "description": "Only count tags on notes in this session.",
+                },
+                "sort": {
+                    "type": "string",
+                    "enum": ["count", "name"],
+                    "description": "Order tags by count (highest first) or name.",
                 },
             },
         },
@@ -540,9 +663,12 @@ def _get_prompt(store_path, params, passphrase=None):
 _HANDLERS = {
     "remember": _tool_remember,
     "recall": _tool_recall,
+    "search": _tool_search,
     "resolve": _tool_resolve,
     "list": _tool_list,
     "summary": _tool_summary,
+    "count": _tool_count,
+    "tags": _tool_tags,
 }
 
 

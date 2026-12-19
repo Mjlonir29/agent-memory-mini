@@ -312,7 +312,7 @@ Expose the store to MCP clients (Claude Code and others) as tools, so an agent c
 
 ```bash
 agent-memory mcp
-# JSON-RPC 2.0 on stdio; tools: remember, recall, resolve, list, summary
+# JSON-RPC 2.0 on stdio; tools: remember, recall, search, resolve, list, summary, count, tags
 # resources: memory://notes, memory://sessions, memory://tags, memory://note/<id>
 # prompts: handoff (optional session argument)
 ```
