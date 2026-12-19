@@ -1119,6 +1119,8 @@ def test_cli_remember_template_empty_text_fails(tmp_path):
     assert r.returncode == 2
     assert "empty" in r.stderr
     assert not (tmp_path / "memory.jsonl").exists()
+
+
 def test_cli_remember_from_file_saves_file_text(tmp_path):
     note = tmp_path / "notes.txt"
     note.write_text("  fixed login bug\nsecond line\n", encoding="utf-8")
