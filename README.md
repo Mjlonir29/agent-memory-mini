@@ -465,7 +465,10 @@ Inspect the effective settings and update the config file from the CLI:
 python -m agent_memory config show
 python -m agent_memory config set session work
 python -m agent_memory config set store ~/.local/share/agent-memory/memory.jsonl
+python -m agent_memory config unset session
 ```
+
+`config unset <key>` removes `store` or `session` from every config file that sets it (project-local and global), so `config show` afterwards reports the default (or the next source in precedence order) instead of the config file. Unsetting a key that is not set prints a clear message, exits with code 0 and changes nothing; an unknown key fails with exit code 2.
 
 ## Terminal UI
 
