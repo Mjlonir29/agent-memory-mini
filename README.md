@@ -65,12 +65,15 @@ python -m agent_memory restore backup-2026-12-05T120000.jsonl --yes
 # Restore into a different store instead (--store goes before the command)
 python -m agent_memory --store other/memory.jsonl restore backup-2026-12-05T120000.jsonl --yes
 
-# Validate every line in the store file and report any corrupt records
+# Validate every line in the store file and report any corrupt records.
+# Future-dated notes and notes with empty or whitespace-only text are
+# reported as warnings with their ids; warnings alone still exit 0,
+# while corrupt lines exit non-zero
 python -m agent_memory doctor
 
 # Fix safe problems (missing trailing newline, duplicate ids, unparseable
 # timestamps), backing up the store first; anything it cannot fix safely
-# is reported, not changed
+# is reported, not changed. Warned notes are left unchanged too
 python -m agent_memory doctor --fix
 
 # Save a note
@@ -86,6 +89,15 @@ python -m agent_memory remember "fixed login bug" --tags bug,auth
 # exact text, case-insensitive, after trimming.
 python -m agent_memory remember "fixed login bug" --tags bug
 # warning: duplicate of a1b2c3d4 saved at 2026-12-05T02:00:00+00:00 (2 hours ago)
+
+# Structure a recurring note shape with a built-in template (decision, bug
+# or meeting). The template puts your text on its first line, adds headings
+# to fill in later with edit, and applies its default tag unless --tags
+# overrides it. --template list shows the templates and saves nothing; an
+# unknown template name fails with the valid names listed.
+python -m agent_memory remember --template decision "use sqlite for the prototype"
+# text: "Decision: use sqlite for the prototype\nContext:\nRationale:", tags: ["decision"]
+python -m agent_memory remember --template list
 
 # Read one note back by id (full record as JSON), or just its text
 python -m agent_memory show a1b2c3d4
@@ -225,6 +237,15 @@ python -m agent_memory summary --top 3
 
 # Save the summary as JSON as well as printing it
 python -m agent_memory summary --out summary.json
+
+# Store insights: total notes, sessions, tags, decision notes, oldest and
+# newest note, store file size, plus counts by session, tag and UTC day
+python -m agent_memory stats
+# Limit the counts to the last 30 days (notes per day covers that window;
+# the store file size is always the whole file)
+python -m agent_memory stats --days 30
+python -m agent_memory stats --json   # one line, for scripts
+# An empty store prints zeros (oldest/newest are null) and exits with code 0
 
 # Preview a date-based deletion without changing the store
 python -m agent_memory forget --before 2026-11-30 --dry-run
@@ -518,6 +539,8 @@ Use `--after` and `--before` to set inclusive UTC dates (`YYYY-MM-DD`). For exam
 The default output is indented JSON like `recall`, and `--json` prints the same result on one line. When nothing matches, search prints a clear `No notes found matching ...` message and exits with code 0. With `--json` it prints `[]` instead, so scripts always get JSON. A blank query, an invalid date or a non-positive value for `--days` or `--limit` fails with a clear error and exit code 2.
 
 **Summary.** Counts by tag, by session and by UTC day for the last N days (default 7), plus the 5 newest notes. It never invents content. With `--format markdown` the same counts print as Markdown headings and bullet lists instead of JSON.
+
+**Stats.** `stats` reports how the whole store is growing: total notes, distinct sessions and tags, decision notes (notes carrying a `policy_key`), the oldest and newest note timestamps, and the store file size in bytes, plus counts by session, by tag and by UTC day. It always covers the whole store, so a config file session does not narrow it. `--days N` limits every count to notes timestamped in the last N days, with the same inclusive lower bound as `list --days` (future-dated notes count, a note whose timestamp does not parse is left out of the window), and `notes_per_day` then covers that window; the store file size is still the whole file. The default output is indented JSON and `--json` prints the same data on one line. An empty store prints zeros with `oldest` and `newest` as null and exits with code 0; a non-positive `--days` fails with a clear error and exit code 2.
 
 **Compact.** `compact --before DATE` summarises notes dated strictly before the date (a note dated on the date itself is kept) into one extractive summary note per session, or per tag with `--group-by tag`. Each summary note lists the note texts it covers and records their ids in its text and in a `compacted_from` field, and it carries the `compacted` tag. The originals are copied to an archive file next to the store (`memory.archive.jsonl` for the default store) and stay in the live store unless `--delete-originals` is passed, so nothing is lost either way. `--dry-run` prints what would be compacted and changes nothing: alongside the per-group breakdown, the JSON report carries a flat `would_archive_count` and `would_archive_ids` for every original that would be archived, plus `would_delete_originals`, `would_delete_originals_count` and `would_delete_originals_ids` previewing the removal when `--delete-originals` is also passed (all empty or false without it, and when nothing matches). A note in several tag groups is still counted once in these flat lists, and `archived` stays 0 because nothing was written.
 

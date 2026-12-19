@@ -2,10 +2,13 @@
 
 Usage:
   python -m agent_memory remember "fixed login bug" --tags bug,auth
+  python -m agent_memory remember --template decision "use sqlite for the prototype"
   python -m agent_memory recall "login bug"
   python -m agent_memory search "login bug"
   python -m agent_memory list --limit 10
   python -m agent_memory summary --days 7
+  python -m agent_memory stats
+  python -m agent_memory stats --days 30 --json
   python -m agent_memory count
   python -m agent_memory sessions
   python -m agent_memory sessions prune --older-than 30d --dry-run
@@ -71,6 +74,7 @@ from . import retention as retention_mod
 from . import search as search_mod
 from . import store as store_mod
 from . import summary as summary_mod
+from . import templates as templates_mod
 from . import tui as tui_mod
 from . import workspaces as workspaces_mod
 
@@ -347,6 +351,27 @@ def _format_age(stamp: str) -> str:
 
 
 def cmd_remember(args) -> int:
+    template = None
+    if args.template is not None:
+        name = args.template.strip().lower()
+        if name == "list":
+            if args.text is not None or args.stdin:
+                print(
+                    "error: --template list shows the templates and does not take note text",
+                    file=sys.stderr,
+                )
+                return 2
+            print(templates_mod.format_template_list())
+            return 0
+        template = templates_mod.NOTE_TEMPLATES.get(name)
+        if template is None:
+            print(
+                f"error: unknown template {args.template!r}; valid templates are: "
+                f"{templates_mod.valid_template_names()} "
+                "(use --template list to show them)",
+                file=sys.stderr,
+            )
+            return 2
     store_path = _store_path(args)
     passphrase = _passphrase_for(store_path)
     if args.stdin and args.text is not None:
@@ -416,6 +441,17 @@ def cmd_remember(args) -> int:
             print(f"error: no unique note with id {args.supersedes!r}", file=sys.stderr)
             return 2
         supersedes = target["id"]
+    if not text.strip():
+        print("error: note text must not be empty", file=sys.stderr)
+        return 2
+    if template is not None:
+        text = template.render(text)
+    if args.tags is not None:
+        tags = args.tags.split(",")
+    elif template is not None:
+        tags = list(template.tags)
+    else:
+        tags = []
     if not args.no_duplicate_check:
         duplicate = store_mod.find_recent_duplicate(
             store_mod.load_all(store_path, passphrase=passphrase), text
@@ -430,7 +466,7 @@ def cmd_remember(args) -> int:
         record = store_mod.append(
             store_path,
             text,
-            tags=args.tags.split(",") if args.tags else [],
+            tags=tags,
             session=_default_session(args, default="default"),
             timestamp=timestamp,
             policy_key=args.policy_key,
@@ -786,6 +822,21 @@ def cmd_count(args) -> int:
     if args.days is not None:
         records = summary_mod.recent_records(records, args.days)
     print(json.dumps({"count": len(records)}, ensure_ascii=False))
+    return 0
+
+
+def cmd_stats(args) -> int:
+    if args.days is not None and args.days < 1:
+        print("error: --days must be a positive integer", file=sys.stderr)
+        return 2
+    store_path = _store_path(args)
+    records = store_mod.load_all(store_path, passphrase=_passphrase_for(store_path))
+    try:
+        store_size = store_path.stat().st_size
+    except OSError:
+        store_size = 0
+    result = summary_mod.store_stats(records, days=args.days, store_size_bytes=store_size)
+    _print_json(result, single_line=args.json)
     return 0
 
 
@@ -1928,6 +1979,14 @@ def cmd_restore(args) -> int:
     return 0
 
 
+def _print_doctor_summary(checked, valid, errors, warnings) -> None:
+    summary = f"Checked {checked} lines: {valid} valid, {len(errors)} bad."
+    if warnings:
+        noun = "warning" if len(warnings) == 1 else "warnings"
+        summary += f" {len(warnings)} {noun}."
+    print(summary)
+
+
 def cmd_doctor(args) -> int:
     if getattr(args, "fix", False):
         try:
@@ -1944,13 +2003,19 @@ def cmd_doctor(args) -> int:
             print(f"Fixed {fix}")
         for lineno, reason in remaining:
             print(f"Line {lineno}: {reason} (cannot fix safely)")
-        checked, valid, errors = store_mod.validate_store(_store_path(args))
-        print(f"Checked {checked} lines: {valid} valid, {len(errors)} bad.")
+        checked, valid, errors, warnings = store_mod.doctor_report(_store_path(args))
+        _print_doctor_summary(checked, valid, errors, warnings)
+        for lineno, warning in warnings:
+            print(f"Warning: line {lineno}: {warning}")
+        # Warnings alone (future-dated or empty-text notes, which --fix
+        # deliberately leaves unchanged) keep the exit code at 0.
         return 2 if remaining or errors else 0
-    checked, valid, errors = store_mod.validate_store(_store_path(args))
-    print(f"Checked {checked} lines: {valid} valid, {len(errors)} bad.")
+    checked, valid, errors, warnings = store_mod.doctor_report(_store_path(args))
+    _print_doctor_summary(checked, valid, errors, warnings)
     for lineno, reason in errors:
         print(f"Line {lineno}: {reason}")
+    for lineno, warning in warnings:
+        print(f"Warning: line {lineno}: {warning}")
     return 2 if errors else 0
 
 
@@ -2217,7 +2282,19 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("remember", help="Save a note.")
     p.add_argument("text", nargs="?", default=None)
-    p.add_argument("--tags", default="")
+    p.add_argument(
+        "--tags",
+        default=None,
+        help="Tags, comma-separated. With --template, overrides the template's default tags.",
+    )
+    p.add_argument(
+        "--template",
+        default=None,
+        metavar="NAME",
+        help="Structure the note with a built-in template (decision, bug, meeting) and "
+        "apply its default tags unless --tags is given. "
+        "Use --template list to show the templates.",
+    )
     p.add_argument(
         "--session",
         default=None,
@@ -2397,6 +2474,16 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--tag", default=None, help="Only count notes having this tag.")
     p.add_argument("--days", type=int, help="Only count notes from the last N days.")
     p.set_defaults(func=cmd_count)
+
+    p = sub.add_parser("stats", help="Show store insights: totals, sessions, tags and size.")
+    p.add_argument(
+        "--days",
+        type=int,
+        help="Only count notes timestamped in the last N days, including future dates, "
+        "and show notes per day in that window.",
+    )
+    p.add_argument("--json", action="store_true", help="Print the JSON result on one line.")
+    p.set_defaults(func=cmd_stats)
 
     p = sub.add_parser("sessions", help="List sessions and their note counts.")
     p.add_argument(

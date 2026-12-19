@@ -794,6 +794,125 @@ def test_cli_doctor_fix_encrypted_store_errors(tmp_path, monkeypatch, capsys):
     assert list(tmp_path.glob("backup-*.jsonl")) == []
 
 
+def test_cli_doctor_warns_on_future_and_empty_notes_and_exits_zero(tmp_path):
+    # Explicit far-future and past dates, so the fixture cannot go stale.
+    store = tmp_path / "memory.jsonl"
+    _write_cli_records(
+        store,
+        [
+            {
+                "id": "aaaa0001",
+                "text": "clean note",
+                "timestamp": "2020-01-01T00:00:00+00:00",
+                "recorded_at": "2020-01-01T00:00:00+00:00",
+            },
+            {
+                "id": "aaaa0002",
+                "text": "future note",
+                "timestamp": "2999-01-01T00:00:00+00:00",
+                "recorded_at": "2020-01-01T00:00:00+00:00",
+            },
+            {"id": "aaaa0003", "text": ""},
+            {"id": "aaaa0004", "text": "   "},
+        ],
+    )
+    result = _run(tmp_path, "doctor")
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == [
+        "Checked 4 lines: 4 valid, 0 bad. 3 warnings.",
+        "Warning: line 2: note aaaa0002 is future-dated (timestamp 2999-01-01T00:00:00+00:00)",
+        "Warning: line 3: note aaaa0003 has empty text",
+        "Warning: line 4: note aaaa0004 has empty text",
+    ]
+
+
+def test_cli_doctor_warnings_with_errors_still_exits_two(tmp_path):
+    store = tmp_path / "memory.jsonl"
+    store.write_text(
+        '{"id": "aaaa0001", "text": "future note", '
+        '"timestamp": "2999-01-01T00:00:00+00:00"}\n'
+        "not json at all\n"
+        '{"id": "aaaa0002"}\n',
+        encoding="utf-8",
+    )
+    result = _run(tmp_path, "doctor")
+    assert result.returncode == 2
+    assert result.stdout.splitlines() == [
+        "Checked 3 lines: 1 valid, 2 bad. 1 warning.",
+        "Line 2: not valid JSON",
+        "Line 3: missing text",
+        "Warning: line 1: note aaaa0001 is future-dated (timestamp 2999-01-01T00:00:00+00:00)",
+    ]
+
+
+def test_cli_doctor_clean_store_reports_no_warnings(tmp_path):
+    store = tmp_path / "memory.jsonl"
+    _write_cli_records(
+        store,
+        [
+            {
+                "id": "aaaa0001",
+                "text": "clean note",
+                "timestamp": "2020-01-01T00:00:00+00:00",
+                "recorded_at": "2020-01-01T00:00:00+00:00",
+            }
+        ],
+    )
+    result = _run(tmp_path, "doctor")
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == "Checked 1 lines: 1 valid, 0 bad.\n"
+    assert "Warning" not in result.stdout
+
+
+def test_cli_doctor_fix_warns_but_changes_nothing_and_exits_zero(tmp_path):
+    store = tmp_path / "memory.jsonl"
+    before = _write_cli_records(
+        store,
+        [
+            {
+                "id": "aaaa0001",
+                "text": "future note",
+                "timestamp": "2999-01-01T00:00:00+00:00",
+            },
+            {"id": "aaaa0002", "text": ""},
+        ],
+    )
+    result = _run(tmp_path, "doctor", "--fix")
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == [
+        "Checked 2 lines: 2 valid, 0 bad. 2 warnings.",
+        "Warning: line 1: note aaaa0001 is future-dated (timestamp 2999-01-01T00:00:00+00:00)",
+        "Warning: line 2: note aaaa0002 has empty text",
+    ]
+    assert list(tmp_path.glob("backup-*.jsonl")) == []
+    assert store.read_text(encoding="utf-8") == before
+
+
+def test_cli_doctor_fix_repairs_and_still_warns_and_exits_zero(tmp_path):
+    store = tmp_path / "memory.jsonl"
+    _write_cli_records(
+        store,
+        [
+            {
+                "id": "aaaa0001",
+                "text": "future note",
+                "timestamp": "2999-01-01T00:00:00+00:00",
+            }
+        ],
+        trailing_newline=False,
+    )
+    result = _run(tmp_path, "doctor", "--fix")
+    assert result.returncode == 0, result.stderr
+    lines = result.stdout.splitlines()
+    assert lines[0].startswith("Backed up to ")
+    assert lines[1:] == [
+        "Fixed missing trailing newline",
+        "Checked 1 lines: 1 valid, 0 bad. 1 warning.",
+        "Warning: line 1: note aaaa0001 is future-dated (timestamp 2999-01-01T00:00:00+00:00)",
+    ]
+    assert store.read_text(encoding="utf-8").endswith("\n")
+
+
 def test_cli_init_force_without_yes_previews_and_clears_nothing(tmp_path):
     store = tmp_path / "memory.jsonl"
     _run(tmp_path, "init")
@@ -913,6 +1032,93 @@ def test_cli_remember_stdin_with_text_fails(tmp_path):
     r = _run(tmp_path, "remember", "fixed login bug", "--stdin", input_text="piped text")
     assert r.returncode == 2
     assert "--stdin cannot be used with a text argument" in r.stderr
+
+
+@pytest.mark.parametrize(
+    ("template", "text", "expected_text", "expected_tags"),
+    [
+        (
+            "decision",
+            "use sqlite for the prototype",
+            "Decision: use sqlite for the prototype\nContext:\nRationale:",
+            ["decision"],
+        ),
+        (
+            "bug",
+            "login fails on empty password",
+            "Bug: login fails on empty password\nSteps to reproduce:\nExpected:\nActual:",
+            ["bug"],
+        ),
+        (
+            "meeting",
+            "weekly sync",
+            "Meeting: weekly sync\nAttendees:\nDecisions:\nAction items:",
+            ["meeting"],
+        ),
+    ],
+)
+def test_cli_remember_template_structures_text_and_applies_default_tags(
+    tmp_path, template, text, expected_text, expected_tags
+):
+    r = _run(tmp_path, "remember", "--template", template, text)
+    assert r.returncode == 0, r.stderr
+    record = json.loads(r.stdout)
+    assert record["text"] == expected_text
+    assert record["tags"] == expected_tags
+
+
+def test_cli_remember_template_tags_override_default_tags(tmp_path):
+    r = _run(
+        tmp_path,
+        "remember",
+        "--template",
+        "decision",
+        "use sqlite for the prototype",
+        "--tags",
+        "db,prototype",
+    )
+    assert r.returncode == 0, r.stderr
+    record = json.loads(r.stdout)
+    assert record["text"].startswith("Decision: use sqlite")
+    assert record["tags"] == ["db", "prototype"]
+
+
+def test_cli_remember_template_name_is_case_insensitive(tmp_path):
+    r = _run(tmp_path, "remember", "--template", "Bug", "login fails")
+    assert r.returncode == 0, r.stderr
+    assert json.loads(r.stdout)["tags"] == ["bug"]
+
+
+def test_cli_remember_template_list_shows_templates_and_saves_nothing(tmp_path):
+    r = _run(tmp_path, "remember", "--template", "list")
+    assert r.returncode == 0, r.stderr
+    for name in ("decision", "bug", "meeting"):
+        assert name in r.stdout
+    assert "Decision: <text>" in r.stdout
+    assert not (tmp_path / "memory.jsonl").exists()
+
+
+def test_cli_remember_template_list_with_text_fails(tmp_path):
+    r = _run(tmp_path, "remember", "--template", "list", "some text")
+    assert r.returncode == 2
+    assert "--template list" in r.stderr
+    assert not (tmp_path / "memory.jsonl").exists()
+
+
+def test_cli_remember_unknown_template_fails_listing_valid_names(tmp_path):
+    r = _run(tmp_path, "remember", "--template", "diary", "dear diary")
+    assert r.returncode == 2
+    assert "unknown template 'diary'" in r.stderr
+    for name in ("decision", "bug", "meeting"):
+        assert name in r.stderr
+    assert not (tmp_path / "memory.jsonl").exists()
+
+
+def test_cli_remember_template_empty_text_fails(tmp_path):
+    r = _run(tmp_path, "remember", "--template", "decision", "   ")
+    assert r.returncode == 2
+    assert "empty" in r.stderr
+    assert not (tmp_path / "memory.jsonl").exists()
 
 
 def test_cli_remember_from_file_saves_file_text(tmp_path):

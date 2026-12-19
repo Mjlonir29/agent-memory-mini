@@ -187,6 +187,78 @@ def render_markdown(summary: dict) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _stats_timestamp(record: dict) -> datetime | None:
+    """Aware UTC timestamp for *record*, or None when it does not parse.
+
+    A naive timestamp is read as UTC, matching how the store writes and
+    repairs timestamps, so naive and aware notes can be compared.
+    """
+    try:
+        stamp = _record_timestamp(record)
+    except (TypeError, ValueError):
+        return None
+    if stamp.tzinfo is None:
+        stamp = stamp.replace(tzinfo=timezone.utc)
+    return stamp.astimezone(timezone.utc)
+
+
+def store_stats(
+    records: list,
+    days: int | None = None,
+    store_size_bytes: int = 0,
+    now: datetime | None = None,
+) -> dict:
+    """Store-wide insights for `agent-memory stats`.
+
+    Counts cover every record, or only notes timestamped in the last
+    *days* days when *days* is given (the same inclusive lower bound as
+    `list --days`: a note exactly that old counts, and so does a
+    future-dated note; a note whose timestamp does not parse cannot be
+    placed in the window, so it is left out). *store_size_bytes* is the
+    size of the whole store file and is never narrowed by *days*.
+    Decision notes are those carrying a non-empty `policy_key`. The
+    oldest and newest values are UTC ISO timestamps, or None when no
+    counted note has a parseable timestamp.
+    """
+    if days is None:
+        counted = list(records)
+    else:
+        moment = now or datetime.now(timezone.utc)
+        if moment.tzinfo is None:
+            moment = moment.replace(tzinfo=timezone.utc)
+        cutoff = moment - timedelta(days=days)
+        counted = [
+            record
+            for record in records
+            if (stamp := _stats_timestamp(record)) is not None and stamp >= cutoff
+        ]
+    by_session = dict(
+        sorted(
+            Counter(record_session(record) for record in counted).items(),
+            key=lambda item: (-item[1], item[0]),
+        )
+    )
+    by_tag = dict(sorted(count_tags(counted).items(), key=lambda item: (-item[1], item[0])))
+    stamps = [stamp for record in counted if (stamp := _stats_timestamp(record)) is not None]
+    return {
+        "days": days,
+        "total_notes": len(counted),
+        "sessions": len(by_session),
+        "tags": len(by_tag),
+        "decision_notes": sum(
+            1
+            for record in counted
+            if isinstance(record.get("policy_key"), str) and record["policy_key"].strip()
+        ),
+        "oldest": min(stamps).isoformat() if stamps else None,
+        "newest": max(stamps).isoformat() if stamps else None,
+        "store_size_bytes": store_size_bytes,
+        "by_session": by_session,
+        "by_tag": by_tag,
+        "notes_per_day": dict(sorted(Counter(_utc_day(stamp) for stamp in stamps).items())),
+    }
+
+
 def summarise(records: list, days: int = 7, top: int | None = None) -> dict:
     recent = recent_records(records, days)
     tag_counts = Counter(
