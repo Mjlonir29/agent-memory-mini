@@ -560,3 +560,358 @@ def test_mcp_remember_commits_when_git_backed(tmp_path):
     mcp_mod._tool_remember(store, {"text": "remembered over MCP"})
     assert _commit_count(repo) == 2
     assert _notes(store) == ["remembered over MCP"]
+
+
+# --- in-process tests ---
+# The CLI tests above run in subprocesses, whose coverage is not counted
+# on every platform (Windows CI reported gitsync.py at 49%). These tests
+# call the gitsync functions directly against real local git repos, plus
+# mocked git output for the parsing and error paths, so the sync and
+# sync --status code is measured everywhere.
+
+
+def _append_note(store_path, note_id, text):
+    with Path(store_path).open("a", encoding="utf-8") as handle:
+        handle.write(_line(note_id, text) + "\n")
+
+
+def _direct_store(tmp_path, remote=None):
+    store = tmp_path / ".agent-memory" / "memory.jsonl"
+    gitsync_mod.init_git(store, remote=str(remote) if remote else None)
+    return store
+
+
+def test_commit_store_noops_when_not_git_backed_or_unchanged(tmp_path):
+    plain = tmp_path / "plain" / "memory.jsonl"
+    plain.parent.mkdir()
+    plain.write_text("", encoding="utf-8")
+    assert gitsync_mod.commit_store(plain, "nothing") is False
+    store = _direct_store(tmp_path)
+    assert gitsync_mod.commit_store(store, "nothing changed") is False
+    _append_note(store, "a1", "a note")
+    assert gitsync_mod.commit_store(store, "add a note") is True
+    assert _commit_count(store.parent) == 2
+
+
+def test_init_git_adds_then_updates_the_remote(tmp_path):
+    first = _bare_remote(tmp_path)
+    second = tmp_path / "second.git"
+    subprocess.run(["git", "init", "--bare", "-q", str(second)], check=True)
+    store = _direct_store(tmp_path, remote=first)
+    assert _git(store.parent, "remote", "get-url", "origin").stdout.strip() == str(first)
+    gitsync_mod.init_git(store, remote=str(second))
+    assert _git(store.parent, "remote", "get-url", "origin").stdout.strip() == str(second)
+
+
+def test_require_git_missing_raises_a_clear_error(monkeypatch):
+    monkeypatch.setattr(gitsync_mod.shutil, "which", lambda name: None)
+    with pytest.raises(gitsync_mod.GitError, match="git is not installed"):
+        gitsync_mod.sync_status(Path("memory.jsonl"))
+
+
+def test_git_failure_raises_with_detail(tmp_path):
+    repo = tmp_path / "repo"
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    with pytest.raises(gitsync_mod.GitError, match="git rev-parse"):
+        gitsync_mod._git(repo, "rev-parse", "no-such-ref")
+    assert gitsync_mod._show_file(repo, "HEAD", "missing.txt") == ""
+
+
+def test_git_failure_without_detail_still_raises(monkeypatch, tmp_path):
+    def fake_run(*args, **kwargs):
+        return subprocess.CompletedProcess(args, 1, stdout="", stderr="")
+
+    monkeypatch.setattr(gitsync_mod.subprocess, "run", fake_run)
+    with pytest.raises(gitsync_mod.GitError, match="^git failed$"):
+        gitsync_mod._git(tmp_path, "status")
+
+
+def test_ensure_identity_only_sets_what_is_missing(monkeypatch, tmp_path):
+    calls = []
+
+    def fake_git(repo, *args, check=True):
+        calls.append(args)
+        stdout = "someone@example.com\n" if args == ("config", "user.email") else ""
+        return subprocess.CompletedProcess(args, 0, stdout=stdout, stderr="")
+
+    monkeypatch.setattr(gitsync_mod, "_git", fake_git)
+    gitsync_mod._ensure_identity(tmp_path)
+    assert ("config", "--local", "user.name", gitsync_mod.DEFAULT_USER_NAME) in calls
+    assert not any(call[:3] == ("config", "--local", "user.email") for call in calls)
+
+
+def test_current_branch_falls_back_to_symbolic_ref(monkeypatch, tmp_path):
+    def fake_git(repo, *args, check=True):
+        stdout = "main\n" if args[0] == "symbolic-ref" else ""
+        return subprocess.CompletedProcess(args, 0, stdout=stdout, stderr="")
+
+    monkeypatch.setattr(gitsync_mod, "_git", fake_git)
+    assert gitsync_mod._current_branch(tmp_path) == "main"
+
+
+def test_sync_status_direct_without_remote(tmp_path):
+    store = _direct_store(tmp_path)
+    status = gitsync_mod.sync_status(store)
+    assert status["branch"]
+    assert status["has_remote"] is False
+    assert status["remote"] is None
+    assert status["ahead"] is None
+    assert status["behind"] is None
+    assert status["clean"] is True
+    assert status["changed_files"] == 0
+
+
+def test_sync_status_direct_dirty_tree_ignores_the_lock_file(tmp_path):
+    store = _direct_store(tmp_path)
+    (store.parent / "scratch.txt").write_text("uncommitted", encoding="utf-8")
+    (store.parent / "memory.jsonl.lock").write_text("", encoding="utf-8")
+    status = gitsync_mod.sync_status(store)
+    assert status["clean"] is False
+    assert status["changed_files"] == 1
+
+
+def test_sync_status_direct_before_and_after_first_push(tmp_path):
+    remote = _bare_remote(tmp_path)
+    store = _direct_store(tmp_path, remote=remote)
+    _append_note(store, "a1", "not pushed yet")
+    gitsync_mod.commit_store(store, "add a note")
+    status = gitsync_mod.sync_status(store)
+    assert status["has_remote"] is True
+    assert status["remote"] is None
+    assert status["ahead"] == 2
+    assert status["behind"] == 0
+    gitsync_mod.sync_store(store)
+    status = gitsync_mod.sync_status(store)
+    assert status["remote"] == f"origin/{status['branch']}"
+    assert status["ahead"] == 0
+    assert status["behind"] == 0
+    assert status["clean"] is True
+
+
+def test_sync_status_direct_ahead_and_behind(tmp_path):
+    remote = _bare_remote(tmp_path)
+    store = _direct_store(tmp_path, remote=remote)
+    _append_note(store, "a1", "first")
+    gitsync_mod.commit_store(store, "first")
+    gitsync_mod.sync_store(store)
+    clone = tmp_path / "clone"
+    subprocess.run(["git", "clone", "-q", str(remote), str(clone)], check=True, input="")
+    clone_store = clone / "memory.jsonl"
+    _append_note(store, "b2", "second")
+    gitsync_mod.commit_store(store, "second")
+    gitsync_mod.sync_store(store)
+    _git(clone, "fetch", "-q", "origin")
+    status = gitsync_mod.sync_status(clone_store)
+    assert status["ahead"] == 0
+    assert status["behind"] == 1
+    _append_note(store, "c3", "third")
+    gitsync_mod.commit_store(store, "third")
+    status = gitsync_mod.sync_status(store)
+    assert status["ahead"] == 1
+    assert status["behind"] == 0
+
+
+def test_sync_status_direct_detached_head_and_unborn_branch(tmp_path):
+    store = _direct_store(tmp_path)
+    _git(store.parent, "checkout", "-q", "--detach", "HEAD")
+    status = gitsync_mod.sync_status(store)
+    assert status["branch"] is None
+    assert status["ahead"] is None
+    unborn = tmp_path / "unborn"
+    unborn.mkdir()
+    subprocess.run(["git", "init", "-q", str(unborn)], check=True)
+    _git(unborn, "symbolic-ref", "HEAD", "refs/heads/main")
+    (unborn / "memory.jsonl").write_text("", encoding="utf-8")
+    status = gitsync_mod.sync_status(unborn / "memory.jsonl")
+    assert status["branch"] == "main"
+    assert status["ahead"] is None
+
+
+def test_sync_status_direct_not_git_backed_raises(tmp_path):
+    store = tmp_path / "memory.jsonl"
+    store.write_text("", encoding="utf-8")
+    with pytest.raises(gitsync_mod.GitError, match="init --git"):
+        gitsync_mod.sync_status(store)
+    with pytest.raises(gitsync_mod.GitError, match="init --git"):
+        gitsync_mod.sync_store(store)
+
+
+def _mock_status_git(monkeypatch, porcelain, branch="main", symbolic=""):
+    def fake_git(repo, *args, check=True):
+        if args[:2] == ("branch", "--show-current"):
+            stdout = branch + "\n" if branch else ""
+        elif args[0] == "symbolic-ref":
+            stdout = symbolic + "\n" if symbolic else ""
+        elif args[:2] == ("status", "--porcelain"):
+            stdout = porcelain
+        else:  # pragma: no cover - unexpected call in this mock
+            raise AssertionError(args)
+        return subprocess.CompletedProcess(args, 0, stdout=stdout, stderr="")
+
+    monkeypatch.setattr(gitsync_mod, "_git", fake_git)
+    monkeypatch.setattr(gitsync_mod, "_require_git", lambda: "git")
+    monkeypatch.setattr(gitsync_mod, "_require_git_backed", lambda store_path: None)
+    monkeypatch.setattr(gitsync_mod, "_has_remote", lambda repo: False)
+    monkeypatch.setattr(gitsync_mod, "_ref_exists", lambda repo, ref: True)
+
+
+def test_sync_status_parses_porcelain_renames_quotes_and_lock(monkeypatch, tmp_path):
+    porcelain = (
+        ' M memory.jsonl\n?? memory.jsonl.lock\nR  old.txt -> new.txt\n?? "spaced name.txt"\n\n'
+    )
+    _mock_status_git(monkeypatch, porcelain)
+    status = gitsync_mod.sync_status(tmp_path / "memory.jsonl")
+    assert status["branch"] == "main"
+    assert status["changed_files"] == 3
+    assert status["clean"] is False
+
+
+def test_sync_status_mocked_detached_and_unborn(monkeypatch, tmp_path):
+    _mock_status_git(monkeypatch, "", branch="", symbolic="")
+    status = gitsync_mod.sync_status(tmp_path / "memory.jsonl")
+    assert status["branch"] is None
+    assert status["clean"] is True
+    _mock_status_git(monkeypatch, "", branch="", symbolic="main")
+    monkeypatch.setattr(gitsync_mod, "_has_remote", lambda repo: True)
+    monkeypatch.setattr(gitsync_mod, "_ref_exists", lambda repo, ref: False)
+    status = gitsync_mod.sync_status(tmp_path / "memory.jsonl")
+    assert status["branch"] == "main"
+    assert status["has_remote"] is True
+    assert status["ahead"] is None
+
+
+def test_sync_store_direct_no_remote_and_fetch_failure(tmp_path):
+    store = _direct_store(tmp_path)
+    with pytest.raises(gitsync_mod.GitError, match="no remote"):
+        gitsync_mod.sync_store(store)
+    remote = _bare_remote(tmp_path)
+    _git(store.parent, "remote", "add", "origin", str(remote))
+    gitsync_mod.sync_store(store)
+    _rmtree(remote)
+    with pytest.raises(gitsync_mod.GitError, match="could not fetch"):
+        gitsync_mod.sync_store(store)
+
+
+def test_sync_store_direct_push_pull_and_up_to_date(tmp_path):
+    remote = _bare_remote(tmp_path)
+    store = _direct_store(tmp_path, remote=remote)
+    _append_note(store, "a1", "first")
+    gitsync_mod.commit_store(store, "first")
+    assert "no remote branch existed" in gitsync_mod.sync_store(store)
+    assert "Already up to date" in gitsync_mod.sync_store(store)
+    clone = tmp_path / "clone"
+    subprocess.run(["git", "clone", "-q", str(remote), str(clone)], check=True, input="")
+    clone_store = clone / "memory.jsonl"
+    _append_note(store, "b2", "second")
+    gitsync_mod.commit_store(store, "second")
+    assert "Pushed local commits" in gitsync_mod.sync_store(store)
+    assert "Pulled remote commits" in gitsync_mod.sync_store(clone_store)
+    assert _notes(clone_store) == ["first", "second"]
+
+
+def test_sync_store_direct_merges_divergent_appends(tmp_path):
+    remote = _bare_remote(tmp_path)
+    store = _direct_store(tmp_path, remote=remote)
+    _append_note(store, "a1", "base")
+    gitsync_mod.commit_store(store, "base")
+    gitsync_mod.sync_store(store)
+    clone = tmp_path / "clone"
+    subprocess.run(["git", "clone", "-q", str(remote), str(clone)], check=True, input="")
+    clone_store = clone / "memory.jsonl"
+    _append_note(clone_store, "b2", "from clone")
+    gitsync_mod.commit_store(clone_store, "from clone")
+    _append_note(store, "c3", "from local")
+    gitsync_mod.commit_store(store, "from local")
+    gitsync_mod.sync_store(store)
+    assert "Merged remote changes" in gitsync_mod.sync_store(clone_store)
+    assert _notes(clone_store) == ["base", "from clone", "from local"]
+
+
+def test_sync_store_direct_clean_merge_without_union_fallback(tmp_path):
+    remote = _bare_remote(tmp_path)
+    store = _direct_store(tmp_path, remote=remote)
+    for index in range(6):
+        _append_note(store, f"n{index}", f"note {index}")
+    gitsync_mod.commit_store(store, "notes")
+    gitsync_mod.sync_store(store)
+    clone = tmp_path / "clone"
+    subprocess.run(["git", "clone", "-q", str(remote), str(clone)], check=True, input="")
+    clone_store = clone / "memory.jsonl"
+    lines = store.read_text(encoding="utf-8").splitlines(keepends=True)
+    store.write_text("".join(lines[1:]), encoding="utf-8")
+    gitsync_mod.commit_store(store, "forget first")
+    gitsync_mod.sync_store(store)
+    _append_note(clone_store, "n6", "note six")
+    gitsync_mod.commit_store(clone_store, "note six")
+    assert "Merged remote changes" in gitsync_mod.sync_store(clone_store)
+    assert _notes(clone_store) == [f"note {index}" for index in range(1, 6)] + ["note six"]
+
+
+def test_sync_store_direct_unrelated_histories_union(tmp_path):
+    remote = _bare_remote(tmp_path)
+    store = _direct_store(tmp_path, remote=remote)
+    _append_note(store, "a1", "from A")
+    gitsync_mod.commit_store(store, "from A")
+    gitsync_mod.sync_store(store)
+    other = tmp_path / "other"
+    other.mkdir()
+    other_store = other / ".agent-memory" / "memory.jsonl"
+    gitsync_mod.init_git(other_store, remote=str(remote))
+    _append_note(other_store, "b2", "from B")
+    gitsync_mod.commit_store(other_store, "from B")
+    assert "Merged remote changes" in gitsync_mod.sync_store(other_store)
+    assert sorted(_notes(other_store)) == ["from A", "from B"]
+
+
+def test_sync_store_direct_conflicts_leave_local_notes_unchanged(tmp_path):
+    remote = _bare_remote(tmp_path)
+    store = _direct_store(tmp_path, remote=remote)
+    _append_note(store, "a1", "base")
+    gitsync_mod.commit_store(store, "base")
+    gitsync_mod.sync_store(store)
+    clone = tmp_path / "clone"
+    subprocess.run(["git", "clone", "-q", str(remote), str(clone)], check=True, input="")
+    clone_store = clone / "memory.jsonl"
+    _edit_first_note(store, "edited on A")
+    gitsync_mod.commit_store(store, "edit on A")
+    gitsync_mod.sync_store(store)
+    _edit_first_note(clone_store, "edited on B")
+    gitsync_mod.commit_store(clone_store, "edit on B")
+    before = clone_store.read_bytes()
+    with pytest.raises(gitsync_mod.StoreConflictError, match="a1"):
+        gitsync_mod.sync_store(clone_store)
+    assert clone_store.read_bytes() == before
+
+
+def test_sync_store_direct_conflict_in_another_file_aborts(tmp_path):
+    remote = _bare_remote(tmp_path)
+    store = _direct_store(tmp_path, remote=remote)
+    _append_note(store, "a1", "base")
+    gitsync_mod.commit_store(store, "base")
+    gitsync_mod.sync_store(store)
+    clone = tmp_path / "clone"
+    subprocess.run(["git", "clone", "-q", str(remote), str(clone)], check=True, input="")
+    clone_store = clone / "memory.jsonl"
+    (store.parent / "other.txt").write_text("version A", encoding="utf-8")
+    _git_commit(store.parent, "other file on A")
+    gitsync_mod.sync_store(store)
+    (clone / "other.txt").write_text("version B", encoding="utf-8")
+    _git_commit(clone, "other file on B")
+    before = clone_store.read_bytes()
+    with pytest.raises(gitsync_mod.GitError, match="other.txt"):
+        gitsync_mod.sync_store(clone_store)
+    assert clone_store.read_bytes() == before
+
+
+def test_sync_store_direct_push_failure_is_reported(tmp_path):
+    remote = tmp_path / "remote-dir"
+    subprocess.run(["git", "init", "-q", str(remote)], check=True)
+    (remote / "README").write_text("remote", encoding="utf-8")
+    _git_commit(remote, "remote initial commit")
+    store = _direct_store(tmp_path, remote=remote)
+    _append_note(store, "a1", "a note")
+    gitsync_mod.commit_store(store, "a note")
+    with pytest.raises(gitsync_mod.GitError, match="could not push"):
+        gitsync_mod.sync_store(store)
+    with pytest.raises(gitsync_mod.GitError, match="push"):
+        gitsync_mod.sync_store(store)
