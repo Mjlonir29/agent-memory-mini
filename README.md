@@ -480,9 +480,12 @@ agent-memory tui
 | Up/Down or j/k | Move the selection |
 | Enter | View the selected note in full |
 | / | Search (type to filter, Esc or Enter when done, Esc again clears) |
+| t | Filter by tag (type a tag, Enter applies, empty Enter or Esc clears, Esc while typing cancels) |
 | a | Add a note (type the text, `#tag` words become tags, Enter saves) |
 | d | Ask to delete the selected note (only lowercase y confirms; any other key cancels) |
 | q | Quit (Esc goes back from a note) |
+
+Pressing `t` prompts for a tag and lists the tags in the store; the header shows the active tag filter and how many notes it shows, and it combines with `/` search.
 
 Pressing `d` shows `Delete this note? (y/n)` with the selected note. Press `y` to delete it; any other key cancels and leaves the store unchanged.
 

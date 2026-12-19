@@ -54,17 +54,56 @@ class TuiState:
     add_text: str = ""
     detail_scroll: int = 0
     searching: bool = False
+    tag_filter: str = ""
+    tag_input: str = ""
+    filtering_tag: bool = False
+
+
+def normalize_tag(raw: str) -> str:
+    """Normalize a typed tag filter: strip, drop a leading #, lowercase.
+
+    An empty result (blank input or a lone #) means no tag filter.
+    """
+    return (raw or "").strip().lstrip("#").strip().lower()
+
+
+def record_has_tag(record: dict, tag: str) -> bool:
+    """True when the record carries tag, compared case-insensitively."""
+    wanted = normalize_tag(tag)
+    if not wanted:
+        return True
+    return wanted in {normalize_tag(str(t)) for t in record.get("tags", []) or []}
+
+
+def filter_by_tag(records: list, tag: str) -> list:
+    """Records carrying tag (all of them when tag is empty), order kept."""
+    if not normalize_tag(tag):
+        return list(records)
+    return [record for record in records if record_has_tag(record, tag)]
+
+
+def available_tags(state: TuiState) -> list:
+    """Sorted unique tags across all notes, for the tag-filter prompt."""
+    tags = set()
+    for record in state.records:
+        for tag in record.get("tags", []) or []:
+            normalized = normalize_tag(str(tag))
+            if normalized:
+                tags.add(normalized)
+    return sorted(tags)
 
 
 def visible_records(state: TuiState) -> list:
-    """Notes matching the search query, newest first.
+    """Notes matching the tag filter and search query, newest first.
 
-    An empty query lists every note newest first; a query reuses the
-    keyword recall BM25 ranking (text plus tags, best score first).
+    The tag filter applies first; an empty query then lists the matching
+    notes newest first, and a query reuses the keyword recall BM25
+    ranking (text plus tags, best score first) within that set.
     """
+    records = filter_by_tag(state.records, state.tag_filter)
     if not state.query.strip():
-        return list(reversed(state.records))
-    return search_mod.recall(state.records, state.query, limit=len(state.records))
+        return list(reversed(records))
+    return search_mod.recall(records, state.query, limit=len(records))
 
 
 def selected_record(state: TuiState) -> dict | None:
@@ -158,8 +197,9 @@ def save_add(state: TuiState, store_path: Path) -> dict | None:
     """Save the add-mode buffer as a note. Returns the record, or None.
 
     Returns None (and keeps add mode open with a message) when the buffer
-    has no note text. On success the list is reloaded, the search is
-    cleared so the new note is visible, and the mode returns to list.
+    has no note text. On success the list is reloaded, the search and
+    tag filter are cleared so the new note is visible, and the mode
+    returns to list.
     """
     text, tags = parse_add_text(state.add_text)
     if not text:
@@ -168,6 +208,8 @@ def save_add(state: TuiState, store_path: Path) -> dict | None:
     record = store_mod.append(store_path, text, tags=tags)
     state.add_text = ""
     state.query = ""
+    state.tag_filter = ""
+    state.tag_input = ""
     state.mode = "list"
     state.message = f"Saved note {record['id'][:8]}."
     reload(state, store_path)
@@ -208,7 +250,32 @@ def handle_key(state: TuiState, key: str | None) -> str | None:
     return _handle_list_key(state, key)
 
 
+def _apply_tag_input(state: TuiState) -> None:
+    """Apply the typed tag filter; empty input clears the filter."""
+    state.filtering_tag = False
+    state.tag_filter = normalize_tag(state.tag_input)
+    state.tag_input = state.tag_filter
+    state.cursor = 0
+    if not state.tag_filter:
+        state.message = "Tag filter cleared."
+    elif not filter_by_tag(state.records, state.tag_filter):
+        state.message = f"No notes with tag #{state.tag_filter}."
+    else:
+        state.message = f"Showing notes tagged #{state.tag_filter}."
+
+
 def _handle_list_key(state: TuiState, key: str) -> str | None:
+    if state.filtering_tag:
+        if key == ESC:
+            state.filtering_tag = False
+            state.tag_input = state.tag_filter
+        elif key == ENTER:
+            _apply_tag_input(state)
+        elif key == BACKSPACE:
+            state.tag_input = state.tag_input[:-1]
+        elif len(key) == 1 and key.isprintable():
+            state.tag_input += key
+        return None
     if state.searching:
         if key in (ESC, ENTER):
             state.searching = False
@@ -230,6 +297,10 @@ def _handle_list_key(state: TuiState, key: str) -> str | None:
     elif key == "/":
         state.searching = True
         state.message = ""
+    elif key == "t":
+        state.filtering_tag = True
+        state.tag_input = state.tag_filter
+        state.message = ""
     elif key == "a":
         state.mode = "add"
         state.add_text = ""
@@ -239,9 +310,12 @@ def _handle_list_key(state: TuiState, key: str) -> str | None:
             state.mode = "confirm"
     elif key == "q":
         return ACTION_QUIT
-    elif key == ESC and state.query:
+    elif key == ESC and (state.query or state.tag_filter):
         state.query = ""
+        state.tag_filter = ""
+        state.tag_input = ""
         state.cursor = 0
+        state.message = ""
     return None
 
 
@@ -311,24 +385,34 @@ def _safe_addstr(screen, y: int, x: int, text: str, attr: int = 0) -> None:
 def _header(screen, state: TuiState, width: int) -> None:
     count = len(state.records)
     noun = "note" if count == 1 else "notes"
+    if state.filtering_tag:
+        tag = f"  tag: {state.tag_input}_"
+    elif state.tag_filter:
+        shown = len(filter_by_tag(state.records, state.tag_filter))
+        tag = f"  tag: #{state.tag_filter} ({shown} shown, Esc clears)"
+    else:
+        tag = "  t to filter by tag"
     if state.searching:
         query = f"  search: {state.query}_"
     elif state.query:
         query = f"  search: {state.query} (Esc clears)"
     else:
         query = "  / to search"
-    _safe_addstr(screen, 0, 0, truncate(f"agent-memory - {count} {noun}{query}", width))
+    _safe_addstr(screen, 0, 0, truncate(f"agent-memory - {count} {noun}{tag}{query}", width))
 
 
 def _footer(screen, state: TuiState, height: int, width: int) -> None:
     hints = {
-        "list": "Up/Down or j/k move - Enter view - / search - a add - d delete - q quit",
+        "list": "j/k move - Enter view - / search - t tag - a add - d delete - q quit",
         "detail": "Up/Down scroll - q/Esc back to list",
         "add": "Enter save - Esc cancel - #tag adds a tag",
         "confirm": "y delete - any other key cancels",
     }
     if state.searching:
         hints["list"] = "type to filter - Backspace deletes - Esc/Enter done"
+    if state.filtering_tag:
+        tags = ", ".join(available_tags(state)) or "none yet"
+        hints["list"] = f"type a tag, Enter applies (empty clears), Esc cancels - tags: {tags}"
     if state.message:
         _safe_addstr(screen, height - 2, 0, truncate(state.message, width))
     _safe_addstr(screen, height - 1, 0, truncate(hints[state.mode], width))
@@ -345,7 +429,10 @@ def draw_list(screen, state: TuiState) -> None:
     if state.cursor >= start + rows:
         start = state.cursor - rows + 1
     if not visible:
-        _safe_addstr(screen, 2, 0, "No notes yet. Press a to add one.")
+        if state.tag_filter or state.query:
+            _safe_addstr(screen, 2, 0, "No notes match the current filter. Esc clears it.")
+        else:
+            _safe_addstr(screen, 2, 0, "No notes yet. Press a to add one.")
     for i, record in enumerate(visible[start : start + rows]):
         line = format_list_line(record, max(0, width - 1))
         attr = _reverse_attr() if start + i == state.cursor else 0

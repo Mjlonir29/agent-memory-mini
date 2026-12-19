@@ -18,16 +18,20 @@ from agent_memory.tui import (
     ACTION_QUIT,
     ACTION_SAVE,
     TuiState,
+    available_tags,
     delete_selected,
     draw_add,
     draw_confirm,
     draw_detail,
     draw_list,
+    filter_by_tag,
     format_detail_lines,
     format_list_line,
     handle_key,
     move_cursor,
+    normalize_tag,
     parse_add_text,
+    record_has_tag,
     reload,
     save_add,
     selected_record,
@@ -288,6 +292,162 @@ def test_search_enter_keeps_filter(state):
     assert state.searching is False
     assert state.query == "sqlite"
     assert [r["id"] for r in visible_records(state)] == ["ccc33333"]
+
+
+# --- tag filter ---
+
+
+def test_normalize_tag_strips_hash_case_and_space():
+    assert normalize_tag("  #Decision ") == "decision"
+    assert normalize_tag("bug") == "bug"
+    assert normalize_tag("#") == ""
+    assert normalize_tag("   ") == ""
+    assert normalize_tag("") == ""
+
+
+def test_filter_by_tag_is_exact_and_case_insensitive(state):
+    assert [r["id"] for r in filter_by_tag(state.records, "DECISION")] == [
+        "bbb22222",
+        "ccc33333",
+    ]
+    assert filter_by_tag(state.records, "dec") == []
+    assert len(filter_by_tag(state.records, "")) == 3
+    assert record_has_tag(state.records[0], "#auth") is True
+    assert record_has_tag(state.records[0], "decision") is False
+    assert available_tags(state) == ["auth", "bug", "db", "decision"]
+
+
+def test_visible_records_tag_filter_newest_first_and_with_search(state):
+    state.tag_filter = "decision"
+    assert [r["id"] for r in visible_records(state)] == ["ccc33333", "bbb22222"]
+    state.query = "login"
+    assert [r["id"] for r in visible_records(state)] == ["bbb22222"]
+
+
+def test_tag_key_type_and_enter_filters_list(state):
+    state.cursor = 2
+    handle_key(state, "t")
+    assert state.filtering_tag is True
+    for char in "#Decision":
+        handle_key(state, char)
+    # Shortcut letters are tag text while typing, not actions.
+    assert state.mode == "list"
+    handle_key(state, "enter")
+    assert state.filtering_tag is False
+    assert state.tag_filter == "decision"
+    assert state.cursor == 0
+    assert [r["id"] for r in visible_records(state)] == ["ccc33333", "bbb22222"]
+    assert "decision" in state.message
+
+
+def test_tag_filter_backspace_and_esc_cancels_edit(state):
+    state.tag_filter = "bug"
+    handle_key(state, "t")
+    assert state.tag_input == "bug"
+    handle_key(state, "backspace")
+    handle_key(state, "x")
+    handle_key(state, "esc")
+    assert state.filtering_tag is False
+    assert state.tag_filter == "bug"
+    assert state.tag_input == "bug"
+
+
+def test_tag_filter_empty_enter_and_esc_clear_it(state):
+    state.tag_filter = "decision"
+    handle_key(state, "t")
+    for _ in range(len("decision")):
+        handle_key(state, "backspace")
+    handle_key(state, "enter")
+    assert state.tag_filter == ""
+    assert len(visible_records(state)) == 3
+    state.tag_filter = "decision"
+    state.query = "login"
+    handle_key(state, "esc")
+    assert state.tag_filter == ""
+    assert state.query == ""
+    assert len(visible_records(state)) == 3
+
+
+def test_tag_filter_unknown_tag_shows_empty_with_message(state):
+    handle_key(state, "t")
+    for char in "no-such-tag":
+        handle_key(state, char)
+    handle_key(state, "enter")
+    assert state.tag_filter == "no-such-tag"
+    assert visible_records(state) == []
+    assert selected_record(state) is None
+    assert state.message == "No notes with tag #no-such-tag."
+    # Enter and d are safe no-ops on the empty filtered list.
+    handle_key(state, "enter")
+    handle_key(state, "d")
+    assert state.mode == "list"
+
+
+def test_delete_confirm_on_filtered_list_only_lowercase_y(state):
+    state.tag_filter = "decision"
+    assert selected_record(state)["id"] == "ccc33333"
+    handle_key(state, "d")
+    assert state.mode == "confirm"
+    assert handle_key(state, "Y") is None
+    assert state.mode == "list"
+    assert state.tag_filter == "decision"
+    handle_key(state, "d")
+    assert handle_key(state, "y") == ACTION_DELETE
+
+
+def test_delete_selected_on_filtered_list_removes_that_note(store_path, records):
+    _write_store(store_path, records)
+    state = TuiState(records=list(records), tag_filter="decision", cursor=1)
+    assert selected_record(state)["id"] == "bbb22222"
+    assert delete_selected(state, store_path) is True
+    assert [r["id"] for r in state.records] == ["aaa11111", "ccc33333"]
+    assert [r["id"] for r in visible_records(state)] == ["ccc33333"]
+    assert state.cursor == 0
+
+
+def test_save_add_clears_tag_filter(store_path, records):
+    _write_store(store_path, records)
+    state = TuiState(
+        records=list(records), mode="add", add_text="fresh note", tag_filter="decision"
+    )
+    assert save_add(state, store_path) is not None
+    assert state.tag_filter == ""
+    assert len(visible_records(state)) == 4
+
+
+def test_draw_list_shows_active_tag_filter_and_empty_match(state):
+    screen = FakeScreen(height=10, width=100)
+    state.tag_filter = "decision"
+    draw_list(screen, state)
+    text = _screen_text(screen)
+    assert "tag: #decision (2 shown, Esc clears)" in text
+    assert "t tag" in text
+    state.tag_filter = "no-such-tag"
+    draw_list(screen, state)
+    assert "No notes match the current filter. Esc clears it." in _screen_text(screen)
+
+
+def test_draw_list_tag_prompt_lists_available_tags(state):
+    screen = FakeScreen(height=10, width=120)
+    handle_key(state, "t")
+    for char in "dec":
+        handle_key(state, char)
+    draw_list(screen, state)
+    text = _screen_text(screen)
+    assert "tag: dec_" in text
+    assert "tags: auth, bug, db, decision" in text
+
+
+def test_run_tag_filter_then_delete_flow(store_path, records):
+    _write_store(store_path, records)
+    keys = [ord("t")]
+    keys += [ord(c) for c in "decision"]
+    keys += [10, ord("d"), ord("y"), ord("q")]
+    tui_mod.run(FakeScreen(keys=keys), store_path)
+    remaining = store_path.read_text(encoding="utf-8")
+    assert "ccc33333" not in remaining
+    assert "bbb22222" in remaining
+    assert "aaa11111" in remaining
 
 
 # --- detail mode ---
