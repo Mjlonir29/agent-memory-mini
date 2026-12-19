@@ -351,9 +351,32 @@ def cmd_remember(args) -> int:
     if args.stdin and args.text is not None:
         print("error: --stdin cannot be used with a text argument", file=sys.stderr)
         return 2
-    text = sys.stdin.read().strip() if args.stdin else args.text
+    if args.from_file and args.text is not None:
+        print("error: --from-file cannot be used with a text argument", file=sys.stderr)
+        return 2
+    if args.from_file and args.stdin:
+        print("error: --from-file cannot be used with --stdin", file=sys.stderr)
+        return 2
+    if args.from_file:
+        note_path = Path(args.from_file).expanduser()
+        try:
+            # utf-8-sig also accepts a BOM, as written by some Windows editors.
+            text = note_path.read_text(encoding="utf-8-sig").strip()
+        except FileNotFoundError:
+            print(f"error: no such file: {note_path}", file=sys.stderr)
+            return 2
+        except (OSError, UnicodeDecodeError) as exc:
+            print(f"error: cannot read {note_path}: {exc}", file=sys.stderr)
+            return 2
+        if not text:
+            print(f"error: --from-file file is empty: {note_path}", file=sys.stderr)
+            return 2
+    elif args.stdin:
+        text = sys.stdin.read().strip()
+    else:
+        text = args.text
     if text is None:
-        print("error: remember requires text or --stdin", file=sys.stderr)
+        print("error: remember requires text, --stdin or --from-file", file=sys.stderr)
         return 2
     timestamp = None
     if args.date:
@@ -1297,7 +1320,7 @@ def _zsh_spec(spec) -> str:
         return head
     if spec["choices"]:
         return f"{head}:{spec['dest']}:({' '.join(spec['choices'])})"
-    if spec["dest"] in ("store", "out"):
+    if spec["dest"] in ("store", "out", "from_file"):
         return f"{head}:{spec['dest']}:_files"
     return f"{head}:{spec['dest']}:"
 
@@ -1366,7 +1389,7 @@ def _fish_options(parser, prefix: str):
         for flag in spec["options"]:
             parts.append(f"-l {flag[2:]}" if flag.startswith("--") else f"-s {flag[1:]}")
         if spec["takes_value"]:
-            parts.append("-r -F" if spec["dest"] in ("store", "out") else "-x")
+            parts.append("-r -F" if spec["dest"] in ("store", "out", "from_file") else "-x")
         if spec["choices"]:
             parts.append(f"-a {_fish_quote(' '.join(spec['choices']))}")
         parts.append(f"-d {_fish_quote(spec['help'])}")
@@ -2071,6 +2094,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument(
         "--stdin", action="store_true", help="Read the note text from stdin instead of an argument."
+    )
+    p.add_argument(
+        "--from-file",
+        default=None,
+        metavar="FILE",
+        help="Read the note text from FILE (UTF-8) instead of an argument.",
     )
     p.add_argument(
         "--no-duplicate-check",

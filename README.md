@@ -92,8 +92,11 @@ python -m agent_memory show a1b2c3d4
 python -m agent_memory show a1b2c3d4 --format text
 # fixed login bug
 
-# Read a note from standard input or assign a UTC date
+# Read a note from standard input, from a UTF-8 file, or assign a UTC date.
+# --from-file works the same on Windows; a missing or empty file, or giving
+# both a text argument and --from-file, fails with exit code 2.
 printf '%s\n' "login review notes" | python -m agent_memory remember --stdin --tags auth --session auth
+python -m agent_memory remember --from-file notes.txt --tags auth --session auth
 python -m agent_memory remember "login rollout" --date 2026-11-25 --tags auth --session auth
 
 # Find it later by keyword (text + tags, best match first)
