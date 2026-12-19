@@ -2,10 +2,13 @@
 
 Usage:
   python -m agent_memory remember "fixed login bug" --tags bug,auth
+  python -m agent_memory remember --template decision "use sqlite for the prototype"
   python -m agent_memory recall "login bug"
   python -m agent_memory search "login bug"
   python -m agent_memory list --limit 10
   python -m agent_memory summary --days 7
+  python -m agent_memory stats
+  python -m agent_memory stats --days 30 --json
   python -m agent_memory count
   python -m agent_memory sessions
   python -m agent_memory sessions prune --older-than 30d --dry-run
@@ -55,6 +58,7 @@ import json
 import os
 import re
 import sys
+import tempfile
 import time
 from datetime import date, datetime, timezone
 from pathlib import Path
@@ -72,6 +76,7 @@ from . import retention as retention_mod
 from . import search as search_mod
 from . import store as store_mod
 from . import summary as summary_mod
+from . import templates as templates_mod
 from . import tui as tui_mod
 from . import workspaces as workspaces_mod
 
@@ -348,14 +353,58 @@ def _format_age(stamp: str) -> str:
 
 
 def cmd_remember(args) -> int:
+    template = None
+    if args.template is not None:
+        name = args.template.strip().lower()
+        if name == "list":
+            if args.text is not None or args.stdin:
+                print(
+                    "error: --template list shows the templates and does not take note text",
+                    file=sys.stderr,
+                )
+                return 2
+            print(templates_mod.format_template_list())
+            return 0
+        template = templates_mod.NOTE_TEMPLATES.get(name)
+        if template is None:
+            print(
+                f"error: unknown template {args.template!r}; valid templates are: "
+                f"{templates_mod.valid_template_names()} "
+                "(use --template list to show them)",
+                file=sys.stderr,
+            )
+            return 2
     store_path = _store_path(args)
     passphrase = _passphrase_for(store_path)
     if args.stdin and args.text is not None:
         print("error: --stdin cannot be used with a text argument", file=sys.stderr)
         return 2
-    text = sys.stdin.read().strip() if args.stdin else args.text
+    if args.from_file and args.text is not None:
+        print("error: --from-file cannot be used with a text argument", file=sys.stderr)
+        return 2
+    if args.from_file and args.stdin:
+        print("error: --from-file cannot be used with --stdin", file=sys.stderr)
+        return 2
+    if args.from_file:
+        note_path = Path(args.from_file).expanduser()
+        try:
+            # utf-8-sig also accepts a BOM, as written by some Windows editors.
+            text = note_path.read_text(encoding="utf-8-sig").strip()
+        except FileNotFoundError:
+            print(f"error: no such file: {note_path}", file=sys.stderr)
+            return 2
+        except (OSError, UnicodeDecodeError) as exc:
+            print(f"error: cannot read {note_path}: {exc}", file=sys.stderr)
+            return 2
+        if not text:
+            print(f"error: --from-file file is empty: {note_path}", file=sys.stderr)
+            return 2
+    elif args.stdin:
+        text = sys.stdin.read().strip()
+    else:
+        text = args.text
     if text is None:
-        print("error: remember requires text or --stdin", file=sys.stderr)
+        print("error: remember requires text, --stdin or --from-file", file=sys.stderr)
         return 2
     timestamp = None
     if args.date:
@@ -394,6 +443,17 @@ def cmd_remember(args) -> int:
             print(f"error: no unique note with id {args.supersedes!r}", file=sys.stderr)
             return 2
         supersedes = target["id"]
+    if not text.strip():
+        print("error: note text must not be empty", file=sys.stderr)
+        return 2
+    if template is not None:
+        text = template.render(text)
+    if args.tags is not None:
+        tags = args.tags.split(",")
+    elif template is not None:
+        tags = list(template.tags)
+    else:
+        tags = []
     if not args.no_duplicate_check:
         duplicate = store_mod.find_recent_duplicate(
             store_mod.load_all(store_path, passphrase=passphrase), text
@@ -408,7 +468,7 @@ def cmd_remember(args) -> int:
         record = store_mod.append(
             store_path,
             text,
-            tags=args.tags.split(",") if args.tags else [],
+            tags=tags,
             session=_default_session(args, default="default"),
             timestamp=timestamp,
             policy_key=args.policy_key,
@@ -571,8 +631,35 @@ def _cmd_init_git(args, store_path: Path, message: str) -> int:
 
 
 def cmd_sync(args) -> int:
+    if args.json and not args.status:
+        print("error: --json needs --status", file=sys.stderr)
+        return 2
     try:
-        print(gitsync_mod.sync_store(_store_path(args)))
+        if args.status:
+            status = gitsync_mod.sync_status(_store_path(args))
+            if args.json:
+                print(json.dumps(status))
+            else:
+                branch = status["branch"] or "(detached HEAD)"
+                if status["remote"]:
+                    remote = f"{status['remote']} (last fetched)"
+                elif status["has_remote"]:
+                    remote = "origin (no remote branch yet)"
+                else:
+                    remote = "none configured"
+                ahead = "unknown" if status["ahead"] is None else status["ahead"]
+                behind = "unknown" if status["behind"] is None else status["behind"]
+                if status["clean"]:
+                    tree = "clean"
+                else:
+                    tree = f"dirty ({status['changed_files']} changed file(s))"
+                print(f"Branch: {branch}")
+                print(f"Remote: {remote}")
+                print(f"Ahead: {ahead}")
+                print(f"Behind: {behind}")
+                print(f"Working tree: {tree}")
+        else:
+            print(gitsync_mod.sync_store(_store_path(args)))
     except gitsync_mod.GitError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
@@ -737,6 +824,21 @@ def cmd_count(args) -> int:
     if args.days is not None:
         records = summary_mod.recent_records(records, args.days)
     print(json.dumps({"count": len(records)}, ensure_ascii=False))
+    return 0
+
+
+def cmd_stats(args) -> int:
+    if args.days is not None and args.days < 1:
+        print("error: --days must be a positive integer", file=sys.stderr)
+        return 2
+    store_path = _store_path(args)
+    records = store_mod.load_all(store_path, passphrase=_passphrase_for(store_path))
+    try:
+        store_size = store_path.stat().st_size
+    except OSError:
+        store_size = 0
+    result = summary_mod.store_stats(records, days=args.days, store_size_bytes=store_size)
+    _print_json(result, single_line=args.json)
     return 0
 
 
@@ -1338,7 +1440,7 @@ def _zsh_spec(spec) -> str:
         return head
     if spec["choices"]:
         return f"{head}:{spec['dest']}:({' '.join(spec['choices'])})"
-    if spec["dest"] in ("store", "out"):
+    if spec["dest"] in ("store", "out", "from_file"):
         return f"{head}:{spec['dest']}:_files"
     return f"{head}:{spec['dest']}:"
 
@@ -1407,7 +1509,7 @@ def _fish_options(parser, prefix: str):
         for flag in spec["options"]:
             parts.append(f"-l {flag[2:]}" if flag.startswith("--") else f"-s {flag[1:]}")
         if spec["takes_value"]:
-            parts.append("-r -F" if spec["dest"] in ("store", "out") else "-x")
+            parts.append("-r -F" if spec["dest"] in ("store", "out", "from_file") else "-x")
         if spec["choices"]:
             parts.append(f"-a {_fish_quote(' '.join(spec['choices']))}")
         parts.append(f"-d {_fish_quote(spec['help'])}")
@@ -1734,6 +1836,22 @@ def cmd_workspace_list(args) -> int:
     return 0
 
 
+def cmd_workspace_current(args) -> int:
+    current = workspaces_mod.current_workspace(workspaces_mod.config_path())
+    if args.json:
+        payload = (
+            {"workspace": current[0], "store": current[1]}
+            if current is not None
+            else {"workspace": None, "store": None}
+        )
+        print(json.dumps(payload, ensure_ascii=False))
+    elif current is None:
+        print("No current workspace configured.")
+    else:
+        print(f"{current[0]} (store: {current[1]})")
+    return 0
+
+
 def cmd_workspace_remove(args) -> int:
     name = args.name.strip()
     try:
@@ -1902,6 +2020,14 @@ def cmd_restore(args) -> int:
     return 0
 
 
+def _print_doctor_summary(checked, valid, errors, warnings) -> None:
+    summary = f"Checked {checked} lines: {valid} valid, {len(errors)} bad."
+    if warnings:
+        noun = "warning" if len(warnings) == 1 else "warnings"
+        summary += f" {len(warnings)} {noun}."
+    print(summary)
+
+
 def cmd_doctor(args) -> int:
     if getattr(args, "fix", False):
         try:
@@ -1918,13 +2044,19 @@ def cmd_doctor(args) -> int:
             print(f"Fixed {fix}")
         for lineno, reason in remaining:
             print(f"Line {lineno}: {reason} (cannot fix safely)")
-        checked, valid, errors = store_mod.validate_store(_store_path(args))
-        print(f"Checked {checked} lines: {valid} valid, {len(errors)} bad.")
+        checked, valid, errors, warnings = store_mod.doctor_report(_store_path(args))
+        _print_doctor_summary(checked, valid, errors, warnings)
+        for lineno, warning in warnings:
+            print(f"Warning: line {lineno}: {warning}")
+        # Warnings alone (future-dated or empty-text notes, which --fix
+        # deliberately leaves unchanged) keep the exit code at 0.
         return 2 if remaining or errors else 0
-    checked, valid, errors = store_mod.validate_store(_store_path(args))
-    print(f"Checked {checked} lines: {valid} valid, {len(errors)} bad.")
+    checked, valid, errors, warnings = store_mod.doctor_report(_store_path(args))
+    _print_doctor_summary(checked, valid, errors, warnings)
     for lineno, reason in errors:
         print(f"Line {lineno}: {reason}")
+    for lineno, warning in warnings:
+        print(f"Warning: line {lineno}: {warning}")
     return 2 if errors else 0
 
 
@@ -1947,14 +2079,66 @@ def cmd_config_show(args) -> int:
     return 0
 
 
+def _read_config_data(path: Path) -> dict:
+    """Raw JSON object in the config file at *path* ({} when missing).
+
+    Unknown keys are kept, so `config set` / `config unset` never drop
+    settings they do not understand. Raises ValueError with a clear
+    message when the file exists but is not a JSON object.
+    """
+    if not path.exists():
+        return {}
+    try:
+        loaded = json.loads(path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+        raise ValueError(f"config file {path} is not valid JSON: {exc}") from exc
+    if not isinstance(loaded, dict):
+        raise ValueError(f"config file {path} must contain a JSON object")
+    return loaded
+
+
+def _write_config_data(path: Path, data: dict) -> None:
+    """Write *data* as JSON to the config file at *path*.
+
+    Writes a temp file next to the target and moves it into place with
+    the store module's os.replace retry, so a momentary Windows file
+    lock (indexer or antivirus) does not fail the update and a crash
+    never leaves a half-written config file.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=path.parent,
+            prefix=path.name + ".",
+            suffix=".tmp",
+            delete=False,
+        ) as tmp:
+            tmp.write(json.dumps(data, indent=2) + "\n")
+            tmp_path = Path(tmp.name)
+        store_mod._replace_into_place(tmp_path, path)
+    finally:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
+
+
+def _validate_config_key(key: str) -> bool:
+    """True when *key* is a known config key; else print an error."""
+    if key in ("store", "session"):
+        return True
+    print(
+        f"error: unknown config key {key!r}; expected 'store' or 'session'",
+        file=sys.stderr,
+    )
+    return False
+
+
 def cmd_config_set(args) -> int:
     """Write a `store` or `session` setting to the active config file."""
     key = args.key
-    if key not in ("store", "session"):
-        print(
-            f"error: unknown config key {key!r}; expected 'store' or 'session'",
-            file=sys.stderr,
-        )
+    if not _validate_config_key(key):
         return 2
     value = args.value.strip()
     if not value:
@@ -1962,20 +2146,44 @@ def cmd_config_set(args) -> int:
         return 2
 
     target = _writable_config_path()
-    data: dict = {}
-    if target.exists():
-        try:
-            loaded = json.loads(target.read_text(encoding="utf-8"))
-        except (json.JSONDecodeError, UnicodeDecodeError) as exc:
-            raise ValueError(f"config file {target} is not valid JSON: {exc}") from exc
-        if not isinstance(loaded, dict):
-            raise ValueError(f"config file {target} must contain a JSON object")
-        data = loaded
-
+    data = _read_config_data(target)
     data[key] = value
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    _write_config_data(target, data)
     print(f"Set {key} to {value} in {target}.")
+    return 0
+
+
+def cmd_config_unset(args) -> int:
+    """Remove a `store` or `session` setting from the config file.
+
+    The key is removed from every config file that sets it (the
+    project-local file and the global one), so `config show` afterwards
+    no longer reports it as coming from the config file instead of
+    revealing a lower-precedence value. Other keys, including unknown
+    ones, are kept. Unsetting a key that is not set anywhere prints a
+    clear message, exits 0 and changes nothing.
+    """
+    key = args.key
+    if not _validate_config_key(key):
+        return 2
+
+    # Read every config file before writing any, so an invalid file
+    # fails cleanly with nothing changed.
+    updates = []
+    for path in config_file_paths():
+        if not path.exists():
+            continue
+        data = _read_config_data(path)
+        if key in data:
+            del data[key]
+            updates.append((path, data))
+
+    if not updates:
+        print(f"{key} is not set in the config file; nothing to unset.")
+        return 0
+    for path, data in updates:
+        _write_config_data(path, data)
+        print(f"Unset {key} in {path}.")
     return 0
 
 
@@ -2100,11 +2308,34 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_decrypt)
 
     p = sub.add_parser("sync", help="Pull and push a git-backed store (needs init --git).")
+    p.add_argument(
+        "--status",
+        action="store_true",
+        help="Report branch, ahead/behind versus the remote, and whether "
+        "the working tree is clean, without pulling or pushing.",
+    )
+    p.add_argument(
+        "--json",
+        action="store_true",
+        help="Print the --status result as single-line JSON (needs --status).",
+    )
     p.set_defaults(func=cmd_sync)
 
     p = sub.add_parser("remember", help="Save a note.")
     p.add_argument("text", nargs="?", default=None)
-    p.add_argument("--tags", default="")
+    p.add_argument(
+        "--tags",
+        default=None,
+        help="Tags, comma-separated. With --template, overrides the template's default tags.",
+    )
+    p.add_argument(
+        "--template",
+        default=None,
+        metavar="NAME",
+        help="Structure the note with a built-in template (decision, bug, meeting) and "
+        "apply its default tags unless --tags is given. "
+        "Use --template list to show the templates.",
+    )
     p.add_argument(
         "--session",
         default=None,
@@ -2112,6 +2343,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument(
         "--stdin", action="store_true", help="Read the note text from stdin instead of an argument."
+    )
+    p.add_argument(
+        "--from-file",
+        default=None,
+        metavar="FILE",
+        help="Read the note text from FILE (UTF-8) instead of an argument.",
     )
     p.add_argument(
         "--no-duplicate-check",
@@ -2278,6 +2515,16 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--tag", default=None, help="Only count notes having this tag.")
     p.add_argument("--days", type=int, help="Only count notes from the last N days.")
     p.set_defaults(func=cmd_count)
+
+    p = sub.add_parser("stats", help="Show store insights: totals, sessions, tags and size.")
+    p.add_argument(
+        "--days",
+        type=int,
+        help="Only count notes timestamped in the last N days, including future dates, "
+        "and show notes per day in that window.",
+    )
+    p.add_argument("--json", action="store_true", help="Print the JSON result on one line.")
+    p.set_defaults(func=cmd_stats)
 
     p = sub.add_parser("sessions", help="List sessions and their note counts.")
     p.add_argument(
@@ -2555,6 +2802,12 @@ def build_parser() -> argparse.ArgumentParser:
     wp = ws.add_parser("list", help="List workspaces, marking the current one with *.")
     wp.set_defaults(func=cmd_workspace_list)
 
+    wp = ws.add_parser("current", help="Print the current workspace and its store path.")
+    wp.add_argument(
+        "--json", action="store_true", help="Print the current workspace as single-line JSON."
+    )
+    wp.set_defaults(func=cmd_workspace_current)
+
     wp = ws.add_parser("remove", help="Remove a named workspace from the config.")
     wp.add_argument("name", help="Workspace name to remove.")
     wp.set_defaults(func=cmd_workspace_remove)
@@ -2573,6 +2826,10 @@ def build_parser() -> argparse.ArgumentParser:
     cp.add_argument("key", help="Config key to set ('store' or 'session').")
     cp.add_argument("value", help="Value to save.")
     cp.set_defaults(func=cmd_config_set)
+
+    cp = cfg.add_parser("unset", help="Remove store or session from the config file.")
+    cp.add_argument("key", help="Config key to unset ('store' or 'session').")
+    cp.set_defaults(func=cmd_config_unset)
     p = sub.add_parser(
         "tui",
         help="Browse notes in an interactive terminal UI.",

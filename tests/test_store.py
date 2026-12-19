@@ -360,6 +360,92 @@ def test_validate_store_reports_valid_and_bad_lines(tmp_path):
     ]
 
 
+def test_doctor_report_warns_on_future_dated_and_empty_notes(tmp_path):
+    # Explicit `now`, so the fixtures never go stale as time passes.
+    now = datetime(2026, 12, 1, 0, 0, 0, tzinfo=timezone.utc)
+    p = tmp_path / "m.jsonl"
+    records = [
+        # Clean: past dates, real text.
+        {
+            "id": "aaaa0001",
+            "text": "clean note",
+            "timestamp": "2026-11-29T11:30:00+00:00",
+            "recorded_at": "2026-11-29T11:30:00+00:00",
+        },
+        # Exactly now is not future-dated.
+        {
+            "id": "aaaa0002",
+            "text": "boundary note",
+            "timestamp": "2026-12-01T00:00:00+00:00",
+            "recorded_at": "2026-12-01T00:00:00+00:00",
+        },
+        # A bad --date: only `timestamp` is in the future.
+        {
+            "id": "aaaa0003",
+            "text": "future note",
+            "timestamp": "2026-12-05T09:00:00+00:00",
+            "recorded_at": "2026-11-30T09:00:00+00:00",
+        },
+        # Clock skew: both fields future and equal, so one warning.
+        {
+            "id": "aaaa0004",
+            "text": "skewed note",
+            "timestamp": "2026-12-06T09:00:00+00:00",
+            "recorded_at": "2026-12-06T09:00:00+00:00",
+        },
+        # Both fields future but different: one warning per field.
+        {
+            "id": "aaaa0005",
+            "text": "twice future note",
+            "timestamp": "2026-12-07T09:00:00+00:00",
+            "recorded_at": "2026-12-08T09:00:00+00:00",
+        },
+        # A naive future timestamp is read as UTC.
+        {"id": "aaaa0006", "text": "naive note", "timestamp": "2026-12-09T09:00:00"},
+        {"id": "aaaa0007", "text": ""},
+        {"id": "aaaa0008", "text": "   "},
+        # Future-dated and empty: both warnings.
+        {"id": "aaaa0009", "text": " ", "timestamp": "2026-12-10T09:00:00+00:00"},
+        # Missing text is still an error, not a warning.
+        {"id": "aaaa0010"},
+    ]
+    p.write_text(
+        "".join(json.dumps(record) + "\n" for record in records),
+        encoding="utf-8",
+    )
+
+    checked, valid, errors, warnings = store_mod.doctor_report(p, now=now)
+
+    assert checked == 10
+    assert valid == 9
+    assert errors == [(10, "missing text")]
+    assert warnings == [
+        (3, "note aaaa0003 is future-dated (timestamp 2026-12-05T09:00:00+00:00)"),
+        (4, "note aaaa0004 is future-dated (timestamp 2026-12-06T09:00:00+00:00)"),
+        (5, "note aaaa0005 is future-dated (timestamp 2026-12-07T09:00:00+00:00)"),
+        (5, "note aaaa0005 is future-dated (recorded_at 2026-12-08T09:00:00+00:00)"),
+        (6, "note aaaa0006 is future-dated (timestamp 2026-12-09T09:00:00)"),
+        (7, "note aaaa0007 has empty text"),
+        (8, "note aaaa0008 has empty text"),
+        (9, "note aaaa0009 is future-dated (timestamp 2026-12-10T09:00:00+00:00)"),
+        (9, "note aaaa0009 has empty text"),
+    ]
+    # validate_store keeps its old shape; warned notes count as valid.
+    assert store_mod.validate_store(p) == (10, 9, [(10, "missing text")])
+
+
+def test_doctor_report_clean_and_missing_store_have_no_warnings(tmp_path):
+    now = datetime(2026, 12, 1, 0, 0, 0, tzinfo=timezone.utc)
+    p = tmp_path / "m.jsonl"
+    assert store_mod.doctor_report(p, now=now) == (0, 0, [], [])
+
+    p.write_text(
+        '{"id": "a1b2c3d4", "text": "good note", "timestamp": "2026-11-29T11:30:00+00:00"}\n',
+        encoding="utf-8",
+    )
+    assert store_mod.doctor_report(p, now=now) == (1, 1, [], [])
+
+
 def test_backup_never_overwrites_an_existing_backup(tmp_path):
     p = tmp_path / "memory.jsonl"
     store_mod.append(p, "keep this note")
@@ -419,6 +505,21 @@ def test_restore_backup_refuses_corrupt_file_and_changes_nothing(tmp_path):
 
     assert p.read_bytes() == current_content
     assert list(tmp_path.glob("backup-*.jsonl")) == [corrupt]
+
+
+def test_restore_backup_with_empty_text_note_is_not_corrupt(tmp_path):
+    # An empty-text note is a doctor warning, not corruption, so a
+    # backup holding one still restores instead of being stranded.
+    p = tmp_path / "memory.jsonl"
+    store_mod.append(p, "keep this note")
+    backup = tmp_path / "backup-empty.jsonl"
+    backup.write_text('{"id": "a1b2c3d4", "text": ""}\n', encoding="utf-8")
+
+    count, safety = store_mod.restore_backup(p, backup)
+
+    assert count == 1
+    assert safety is not None
+    assert [r["text"] for r in store_mod.load_all(p)] == [""]
 
 
 def test_restore_backup_missing_file_raises(tmp_path):
@@ -687,6 +788,26 @@ def test_fix_store_missing_store(tmp_path):
 def test_fix_store_clean_store_touches_nothing(tmp_path):
     p = tmp_path / "m.jsonl"
     before = _write_records(p, [_record("a1b2c3d4", "one"), _record("e5f6a7b8", "two")])
+    fixes, remaining, backup_path = store_mod.fix_store(p, now=FIX_NOW)
+    assert fixes == []
+    assert remaining == []
+    assert backup_path is None
+    assert list(tmp_path.glob("backup-*.jsonl")) == []
+    assert p.read_text(encoding="utf-8") == before
+
+
+def test_fix_store_leaves_future_dated_and_empty_notes_unchanged(tmp_path):
+    # Warnings are not fixable safely: --fix must not re-date, delete,
+    # or report them as remaining errors.
+    p = tmp_path / "m.jsonl"
+    before = _write_records(
+        p,
+        [
+            _record("a1b2c3d4", "future note", "2026-12-05T09:00:00+00:00"),
+            _record("e5f6a7b8", ""),
+            _record("c9d8e7f6", "   "),
+        ],
+    )
     fixes, remaining, backup_path = store_mod.fix_store(p, now=FIX_NOW)
     assert fixes == []
     assert remaining == []
