@@ -9,6 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Added
 
 - Remove a saved `store` or `session` setting with `agent-memory config unset <key>`: the key is removed from every config file that sets it, unsetting a key that is not set exits 0 and changes nothing, and an unknown key fails with exit code 2 (#215).
+- Print the active workspace and its store with `agent-memory workspace current`, or as single-line JSON with `--json`; with no workspace configured as current it says so and exits 0 (#216).
 - Write a store backup to a chosen path with `agent-memory backup --out FILE`, creating parent directories and refusing to overwrite an existing file unless `--force` is passed (#217).
 - Export a plain list of notes with timestamps, sessions, tags and text using `export --format markdown` (#212).
 - Filter notes by date before ranking with `agent-memory search --days`, `--after` and `--before`. As in `list` and `recall`, `--days` sets an inclusive lower bound and keeps future-dated notes (#214).
