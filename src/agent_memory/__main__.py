@@ -718,6 +718,7 @@ def cmd_recall(args) -> int:
             exact=args.exact,
             fuzzy=args.fuzzy,
             regex=args.regex,
+            semantic=args.semantic,
         )
     except re.error as exc:
         print(f"error: invalid regex {args.query!r}: {exc}", file=sys.stderr)
@@ -2534,6 +2535,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--regex",
         action="store_true",
         help="Match the query as a regular expression over note text, ignoring case.",
+    )
+    mode.add_argument(
+        "--semantic",
+        action="store_true",
+        help="Rank by TF-IDF cosine similarity over stemmed terms, no model needed.",
     )
     p.add_argument("--limit", type=int, default=5)
     p.add_argument(
