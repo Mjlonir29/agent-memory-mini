@@ -347,6 +347,27 @@ agent-memory completion fish > ~/.config/fish/completions/agent-memory.fish
 
 An unsupported shell name prints an error and exits with code 2.
 
+## Python API
+
+Embed the store in your own tool without shelling out to the CLI:
+
+```python
+from agent_memory import Memory
+
+memory = Memory()  # same store resolution as the CLI
+memory.remember("Deploys go through the staging gate first", tags=["ops"])
+hits = memory.recall("deploy gate")
+print(hits[0]["text"])
+```
+
+`Memory(store=path, session="default")` takes an explicit store path or
+falls back to the CLI rules (`AGENT_MEMORY_STORE`, current workspace,
+config file, then `.agent-memory/memory.jsonl`). Methods: `remember`
+(with tags, session and the decision fields), `recall`, `search`,
+`list`, `count` and `resolve` for point-in-time decisions. Notes
+written through the API are visible to the CLI and the MCP server, and
+the other way round. No extra dependencies.
+
 ## MCP server
 
 Expose the store to MCP clients (Claude Code and others) as tools, so an agent can call the memory directly instead of shelling out to the CLI:
