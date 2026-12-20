@@ -127,6 +127,13 @@ python -m agent_memory recall --exact "login bug"
 python -m agent_memory recall --fuzzy "logni bug"
 python -m agent_memory recall --regex "bug #[0-9]+"
 
+# Rank by meaning instead of keywords: TF-IDF cosine similarity over
+# stemmed terms (deploying/deployment/deployed all match), computed
+# locally from the store - no embeddings, no model download. Notes
+# covering every query concept outrank one repeating a single keyword.
+# Combines with --session, --tag, --days, --limit and --sort as usual
+python -m agent_memory recall --semantic "deploying database migration failure"
+
 # Newest notes, or filtered
 python -m agent_memory list --limit 10
 python -m agent_memory list --tag bug

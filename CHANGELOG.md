@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Rank recall by meaning with `agent-memory recall --semantic "query"`: TF-IDF cosine similarity over stemmed note terms (deploying, deployment and deployed all match), computed locally from the filtered store with no embeddings and no model download, so a note covering every query concept outranks one repeating a single keyword; it combines with `--session`, `--tag`, `--days`, `--limit`, `--sort` and the output formats, an empty query lists newest first, and default keyword recall is unchanged.
 - Rotate timestamped backups with `agent-memory backup --keep N`: after writing a backup only the newest N stay, older ones are deleted and listed, and `--keep 0` or a negative value fails with exit code 2 and writes nothing (#256).
 - Rename a session across every note with `agent-memory sessions rename <old> <new>`; `--dry-run` previews the count, a missing session or the same name exits 0 without changes, and the config session name is not rewritten (#254).
 - Filter notes by any of several tags with `agent-memory list --tags-any a,b` (OR, case-insensitive, trimmed); each matching note appears once, it combines with `--tags` and with `--limit`, `--days`, `--reverse` and `--json` (#251).
