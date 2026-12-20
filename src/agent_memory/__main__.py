@@ -75,6 +75,7 @@ from . import mcp as mcp_mod
 from . import resolve as resolve_mod
 from . import retention as retention_mod
 from . import search as search_mod
+from . import server as server_mod
 from . import store as store_mod
 from . import summary as summary_mod
 from . import templates as templates_mod
@@ -1870,6 +1871,14 @@ def cmd_retention(args) -> int:
     return 0
 
 
+def cmd_serve(args) -> int:
+    if args.port < 0 or args.port > 65535:
+        print("error: --port must be between 0 and 65535", file=sys.stderr)
+        return 2
+    token = args.token or os.environ.get(server_mod.TOKEN_ENV) or None
+    return server_mod.serve(_store_path(args), host=args.host, port=args.port, token=token)
+
+
 def cmd_mcp(args) -> int:
     # Stdio is the MCP protocol channel, so the MCP server can never prompt:
     # an encrypted store is unlocked only from AGENT_MEMORY_PASSPHRASE.
@@ -2878,6 +2887,14 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--yes", action="store_true", help="Confirm deletion with --delete.")
     p.set_defaults(func=cmd_retention)
+
+    p = sub.add_parser("serve", help="Serve the store over local HTTP (token auth).")
+    p.add_argument("--host", default="127.0.0.1", help="Bind host (default 127.0.0.1).")
+    p.add_argument("--port", type=int, default=8765, help="Bind port (default 8765).")
+    p.add_argument(
+        "--token", default=None, help="Bearer token (default: AGENT_MEMORY_TOKEN or generated)."
+    )
+    p.set_defaults(func=cmd_serve)
 
     p = sub.add_parser("mcp", help="Serve the store as an MCP server on stdio.")
     p.set_defaults(func=cmd_mcp)

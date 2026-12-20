@@ -144,13 +144,14 @@ class Memory:
         limit: int = 5,
         session: str | None = None,
         tag: str | None = None,
+        semantic: bool = False,
     ) -> list:
         """Return up to ``limit`` notes matching ``query``, best first.
 
         Same BM25 plus recency ranking as ``agent-memory recall``.
         """
         records = self._filter(self._records(), session, tag)
-        return search_mod.recall(records, query, limit=limit)
+        return search_mod.recall(records, query, limit=limit, semantic=semantic)
 
     def search(
         self,
