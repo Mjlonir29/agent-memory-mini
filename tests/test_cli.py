@@ -4147,7 +4147,7 @@ def test_cli_backup_keep_rejects_zero_and_negative_without_writing(tmp_path):
         assert result.returncode == 2
     assert not list(tmp_path.glob("backup-*.jsonl"))
 
-    
+
 def test_cli_sessions_rename_moves_every_note_and_reports_the_count(tmp_path):
     _run(tmp_path, "remember", "a", "--session", "work")
     _run(tmp_path, "remember", "b", "--session", "work")
