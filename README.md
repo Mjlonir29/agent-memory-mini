@@ -375,6 +375,25 @@ config file, then `.agent-memory/memory.jsonl`). Methods: `remember`
 written through the API are visible to the CLI and the MCP server, and
 the other way round. No extra dependencies.
 
+## HTTP server
+
+Serve the store over local HTTP for non-Python tools and dashboards:
+
+```bash
+agent-memory serve              # 127.0.0.1:8765, prints a generated token
+AGENT_MEMORY_TOKEN=secret agent-memory serve --port 9000
+curl -H "Authorization: Bearer secret" "http://127.0.0.1:8765/recall?q=deploy"
+curl -H "Authorization: Bearer secret" -d '{"text": "note", "tags": ["ops"]}' http://127.0.0.1:8765/remember
+```
+
+Endpoints: `POST /remember`, `GET /recall?q=&limit=&semantic=`,
+`GET /search?q=`, `GET /list?limit=`, `GET /count`, and
+`GET /health` (no auth). Every other endpoint needs the bearer token
+(`--token` or `AGENT_MEMORY_TOKEN`; generated and printed when
+neither is set). It binds localhost by default - a non-localhost
+`--host` prints a warning. Local-first stays the promise: no hosted
+service, no account.
+
 ## MCP server
 
 Expose the store to MCP clients (Claude Code and others) as tools, so an agent can call the memory directly instead of shelling out to the CLI:
