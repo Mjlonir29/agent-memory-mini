@@ -414,6 +414,36 @@ neither is set). It binds localhost by default - a non-localhost
 `--host` prints a warning. Local-first stays the promise: no hosted
 service, no account.
 
+## Self-hosted Docker
+
+Run the HTTP server in a container on your own machine or server -
+you host it, there is no hosted service and no account:
+
+```bash
+AGENT_MEMORY_TOKEN=change-me docker compose up -d
+curl -H "Authorization: Bearer change-me" "http://127.0.0.1:8765/recall?q=deploy"
+```
+
+Or without Compose:
+
+```bash
+docker build -t agent-memory-mini .
+docker run -d -p 127.0.0.1:8765:8765 \
+  -e AGENT_MEMORY_TOKEN=change-me \
+  -v agent-memory-data:/data agent-memory-mini
+```
+
+The store lives in the `agent-memory-data` volume at
+`/data/memory.jsonl`, so notes survive container rebuilds. The
+container runs as a non-root user and has a `/health` healthcheck.
+
+Security: set `AGENT_MEMORY_TOKEN` to a long random value - every
+endpoint except `/health` requires it, and without it a generated
+token is printed to the container log. The Compose file binds the
+port to `127.0.0.1` on the host only. Do not expose the port
+publicly as plain HTTP: put a reverse proxy with TLS (and ideally
+its own auth) in front first, or reach it over a VPN/SSH tunnel.
+
 ## MCP server
 
 Expose the store to MCP clients (Claude Code and others) as tools, so an agent can call the memory directly instead of shelling out to the CLI:
