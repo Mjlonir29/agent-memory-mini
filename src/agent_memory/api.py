@@ -22,6 +22,7 @@ import json
 import os
 from pathlib import Path
 
+from . import graph as graph_mod
 from . import resolve as resolve_mod
 from . import search as search_mod
 from . import store as store_mod
@@ -116,14 +117,23 @@ class Memory:
         effective_from: str | None = None,
         valid_until: str | None = None,
         supersedes: str | None = None,
+        links: list | None = None,
     ) -> dict:
         """Save one note and return the stored record.
 
         Raises ValueError on empty text. Decision fields
         (``policy_key`` and friends) work exactly as in the CLI, so
         :meth:`resolve` can answer point-in-time questions over notes
-        saved here.
+        saved here. ``links`` names other notes (id or unique prefix)
+        this note is related to, for the memory graph; an unknown link
+        raises ValueError and nothing is saved.
         """
+        resolved_links = []
+        for link in links or []:
+            target = store_mod.find(self.store_path, link, passphrase=self._passphrase)
+            if target is None:
+                raise ValueError(f"no unique note with id {link!r}")
+            resolved_links.append(target["id"])
         return store_mod.append(
             self.store_path,
             text,
@@ -134,6 +144,7 @@ class Memory:
             effective_from=effective_from,
             valid_until=valid_until,
             supersedes=supersedes,
+            links=resolved_links,
             passphrase=self._passphrase,
         )
 
@@ -145,13 +156,29 @@ class Memory:
         session: str | None = None,
         tag: str | None = None,
         semantic: bool = False,
+        graph: bool = False,
     ) -> list:
         """Return up to ``limit`` notes matching ``query``, best first.
 
         Same BM25 plus recency ranking as ``agent-memory recall``.
+        With ``graph=True`` the matches are followed by their memory
+        graph neighbours (explicit links and shared tags), marked with
+        ``_graph_via`` and ``_graph_weight``; expansion runs over the
+        whole store, not only the filtered records.
         """
         records = self._filter(self._records(), session, tag)
-        return search_mod.recall(records, query, limit=limit, semantic=semantic)
+        seeds = search_mod.recall(records, query, limit=limit, semantic=semantic)
+        if graph:
+            return graph_mod.expand(self._records(), seeds)
+        return seeds
+
+    def graph(self, note_id: str, *, depth: int = 1) -> list:
+        """Memory graph neighbours of one note, best first.
+
+        Each item is ``{"note": record, "depth": hops, "weight": w,
+        "via": [...]}``. Raises ValueError for an unknown id.
+        """
+        return graph_mod.neighbours(self._records(), note_id, depth=depth)
 
     def search(
         self,

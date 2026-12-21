@@ -69,6 +69,7 @@ from . import compact as compact_mod
 from . import consolidate as consolidate_mod
 from . import crypto as crypto_mod
 from . import gitsync as gitsync_mod
+from . import graph as graph_mod
 from . import handoff as handoff_mod
 from . import hooks as hooks_mod
 from . import mcp as mcp_mod
@@ -469,6 +470,14 @@ def cmd_remember(args) -> int:
         valid_until = _parse_expires(args.expires)
         if valid_until is None:
             return 2
+    links = []
+    for link in getattr(args, "link", None) or []:
+        target = store_mod.find(store_path, link, passphrase=passphrase)
+        if target is None:
+            print(f"error: no unique note with id {link!r}", file=sys.stderr)
+            return 2
+        if target["id"] not in links:
+            links.append(target["id"])
     supersedes = None
     if args.supersedes:
         target = store_mod.find(store_path, args.supersedes, passphrase=passphrase)
@@ -509,6 +518,7 @@ def cmd_remember(args) -> int:
             effective_from=effective_from,
             valid_until=valid_until,
             supersedes=supersedes,
+            links=links,
             passphrase=passphrase,
         )
     except ValueError as exc:
@@ -756,6 +766,11 @@ def cmd_recall(args) -> int:
     except re.error as exc:
         print(f"error: invalid regex {args.query!r}: {exc}", file=sys.stderr)
         return 2
+    if getattr(args, "graph", False):
+        all_records = store_mod.load_all(
+            _store_path(args), passphrase=_passphrase_for(_store_path(args))
+        )
+        results = graph_mod.expand(all_records, results)
     if args.format == "markdown":
         return _print_recall_text(_render_recall_markdown(results), out=args.out)
     if args.format == "jsonl":
@@ -771,7 +786,8 @@ def _render_recall_markdown(results: list) -> str:
     lines: list[str] = []
     for record in results:
         tags = ", ".join(record.get("tags", [])) or "none"
-        lines.append(f"## Note {record.get('id', '')}")
+        marker = " (via graph)" if record.get("_graph_via") else ""
+        lines.append(f"## Note {record.get('id', '')}{marker}")
         lines.append("")
         lines.append(f"- Timestamp: {record.get('timestamp', '')}")
         lines.append(f"- Session: {record.get('session', '')}")
@@ -792,6 +808,40 @@ def _print_recall_text(text: str, out: str | None = None) -> int:
             print(f"error: cannot write {out}: {exc}", file=sys.stderr)
             return 2
     sys.stdout.write(text)
+    return 0
+
+
+def cmd_graph(args) -> int:
+    if args.depth < 1:
+        print("error: --depth must be a positive integer", file=sys.stderr)
+        return 2
+    records = store_mod.load_all(_store_path(args), passphrase=_passphrase_for(_store_path(args)))
+    try:
+        found = graph_mod.neighbours(records, args.record_id, depth=args.depth)
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    note = store_mod.find(
+        _store_path(args), args.record_id, passphrase=_passphrase_for(_store_path(args))
+    )
+    _print_json(
+        {
+            "note": note,
+            "depth": args.depth,
+            "neighbours": [
+                {
+                    "id": item["note"].get("id", ""),
+                    "text": item["note"].get("text", ""),
+                    "tags": item["note"].get("tags", []),
+                    "depth": item["depth"],
+                    "weight": item["weight"],
+                    "via": item["via"],
+                }
+                for item in found
+            ],
+        },
+        single_line=args.json,
+    )
     return 0
 
 
@@ -2694,6 +2744,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--supersedes", default=None, help="ID or unique prefix of the note this decision replaces."
     )
+    p.add_argument(
+        "--link",
+        action="append",
+        default=None,
+        metavar="NOTE_ID",
+        help="Link this note to another note (id or unique prefix) in the "
+        "memory graph. Repeatable.",
+    )
     p.set_defaults(func=cmd_remember)
 
     p = sub.add_parser("resolve", help="Look up one decision at a point in time.")
@@ -2766,6 +2824,12 @@ def build_parser() -> argparse.ArgumentParser:
         default="json",
         help="Output format: json (default), jsonl (one object per match) or markdown.",
     )
+    p.add_argument(
+        "--graph",
+        action="store_true",
+        help="Also return memory graph neighbours of the matches (explicit "
+        "links and shared tags), marked _graph_via, ranked below matches.",
+    )
     p.add_argument("--json", action="store_true", help="Print the JSON result on one line.")
     p.add_argument(
         "--out",
@@ -2773,6 +2837,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Also write the printed output to this file (parent directories are created).",
     )
     p.set_defaults(func=cmd_recall)
+
+    p = sub.add_parser("graph", help="Show memory graph neighbours of one note.")
+    p.add_argument("record_id", help="Note id or unique prefix.")
+    p.add_argument("--depth", type=int, default=1, help="Hops to walk from the note (default: 1).")
+    p.add_argument("--json", action="store_true", help="Print the JSON result on one line.")
+    p.set_defaults(func=cmd_graph)
 
     p = sub.add_parser("search", help="Search note text, best match first.")
     p.add_argument("query", help="Words to search for in note text, ignoring case.")

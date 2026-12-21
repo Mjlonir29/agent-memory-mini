@@ -186,6 +186,7 @@ def append(
     effective_from: str | None = None,
     valid_until: str | None = None,
     supersedes: str | None = None,
+    links=None,
     passphrase: str | None = None,
     extra: dict | None = None,
 ) -> dict:
@@ -226,6 +227,14 @@ def append(
     if valid_until:
         # Stored on plain notes too (remember --expires), not only decisions.
         record["valid_until"] = valid_until
+    cleaned_links = []
+    for link in links or []:
+        cleaned = str(link).strip().lower()
+        if cleaned and cleaned not in cleaned_links:
+            cleaned_links.append(cleaned)
+    if cleaned_links:
+        # Explicit memory-graph edges to other notes, by full id.
+        record["links"] = cleaned_links
     if extra:
         record.update(extra)
     store_path.parent.mkdir(parents=True, exist_ok=True)
