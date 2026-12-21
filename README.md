@@ -378,6 +378,33 @@ in future sessions, dot-source its full path from your PowerShell profile.
 
 An unsupported shell name prints an error and exits with code 2.
 
+## Memory graph
+
+Notes can link to each other, and recall can walk those links. Link a
+note to an earlier one when you save it (`--link` takes an id or unique
+prefix and is repeatable), then ask for a note's neighbours or expand
+recall results with related notes:
+
+```bash
+agent-memory remember "login rate limit is 5" --tags auth
+agent-memory remember "mobile login allows 3" --link a1b2c3d4
+agent-memory graph a1b2c3d4            # neighbours, with depth and weight
+agent-memory graph a1b2c3d4 --depth 2  # walk two hops
+agent-memory recall "rate limit" --graph
+```
+
+Edges come from explicit links (weight 1.0) and from shared tags,
+computed at query time - a shared tag weighs less the more notes carry
+it, and a tag on more than half the store is ignored so it cannot wire
+everything together. `recall --graph` returns the matches first, then
+their graph neighbours marked `_graph_via` (the match they came from)
+and `_graph_weight`, ranked by a decayed score so a neighbour of the
+top match beats a neighbour of a weak one. Old notes without links
+work unchanged, and everything is computed locally from the store - no
+embeddings, no model download. The Python API mirrors it:
+`memory.remember(text, links=[note_id])`, `memory.graph(note_id)` and
+`memory.recall(query, graph=True)`.
+
 ## Python API
 
 Embed the store in your own tool without shelling out to the CLI:
@@ -395,7 +422,7 @@ print(hits[0]["text"])
 falls back to the CLI rules (`AGENT_MEMORY_STORE`, current workspace,
 config file, then `.agent-memory/memory.jsonl`). Methods: `remember`
 (with tags, session and the decision fields), `recall`, `search`,
-`list`, `count` and `resolve` for point-in-time decisions. Notes
+`list`, `count`, `graph` and `resolve` for point-in-time decisions. Notes
 written through the API are visible to the CLI and the MCP server, and
 the other way round. No extra dependencies.
 
