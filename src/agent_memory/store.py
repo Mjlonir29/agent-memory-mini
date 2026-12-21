@@ -272,8 +272,11 @@ def update(
     """Update a note by id or unique id prefix. Returns the updated record.
 
     Only the supplied fields change: `text` and/or `tags` are replaced,
-    while the id, timestamp and every other field are kept. Returns None
-    when no unique note matches. Raises ValueError on empty text.
+    while the id, timestamp and every other field are kept. The edit
+    stamps `updated_at` with the current time, which git sync uses to
+    pick the newest version when the same note was edited on two
+    machines. Returns None when no unique note matches. Raises
+    ValueError on empty text.
     """
     if not (record_id or "").strip():
         return None
@@ -288,6 +291,7 @@ def update(
         record["text"] = text.strip()
     if tags is not None:
         record["tags"] = sorted({t.strip().lower() for t in tags if t.strip()})
+    record["updated_at"] = _now_iso()
     records[index] = record
     write_all(store_path, records, passphrase=passphrase)
     return record

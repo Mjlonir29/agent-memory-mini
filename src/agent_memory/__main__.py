@@ -690,6 +690,7 @@ def cmd_sync(args) -> int:
                 print(f"Remote: {remote}")
                 print(f"Ahead: {ahead}")
                 print(f"Behind: {behind}")
+                print(f"Last fetch: {status.get('last_fetch') or 'never'}")
                 print(f"Working tree: {tree}")
         else:
             print(gitsync_mod.sync_store(_store_path(args)))
