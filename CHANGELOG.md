@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- Git sync conflict handling: when both sides diverged, notes merge by id as a union and the same note edited on both sides now resolves to the newest version (`updated_at`, stamped by `edit`, falling back to `recorded_at` then `timestamp`; a tie keeps the local version) instead of aborting the sync - the resolved ids are named in the sync summary and the older version stays in git history. A note deleted on one side but edited on the other is kept in its edited form. `sync --status` also reports the last fetch time (`last_fetch` in `--json`), and fetch/push failures name the likely cause (authentication, missing remote repository, or network) with the fix to try.
+
+
 ## [0.8.0] - 2026-12-21
 
 ### Added
