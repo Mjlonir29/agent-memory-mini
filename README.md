@@ -159,6 +159,17 @@ python -m agent_memory recall --hybrid "deploying database migration failure"
 pip install "agent-memory-mini[embeddings]"
 python -m agent_memory recall --embed "car"
 
+# Extract facts from a conversation instead of saving the whole chat:
+# each fact becomes its own note, tagged "extracted" with its source.
+# Uses a local Ollama model when reachable (no API key, nothing leaves
+# the machine; AGENT_MEMORY_OLLAMA_URL / AGENT_MEMORY_OLLAMA_MODEL
+# override the defaults) and falls back to a rule heuristic when it is
+# not. Preview first with --dry-run; --rules forces the heuristic and
+# --no-fallback fails instead of falling back
+python -m agent_memory extract --from-file chat.txt --dry-run
+python -m agent_memory extract --from-file chat.txt
+python -m agent_memory extract "I live in Colombo. We decided to use PostgreSQL." --rules
+
 # Newest notes, or filtered
 python -m agent_memory list --limit 10
 python -m agent_memory list --tag bug
