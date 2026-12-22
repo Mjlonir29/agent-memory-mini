@@ -81,8 +81,12 @@ def load_or_build(store_path, records: list) -> dict | None:
     fingerprint = _fingerprint(store_path, records)
     if fingerprint is None or not records:
         return None
-    key = (str(Path(store_path).resolve()), fingerprint["size"], fingerprint["mtime_ns"],
-           fingerprint["count"])
+    key = (
+        str(Path(store_path).resolve()),
+        fingerprint["size"],
+        fingerprint["mtime_ns"],
+        fingerprint["count"],
+    )
     cached = _cache.get(key)
     if cached is not None:
         return cached
@@ -145,8 +149,8 @@ def bm25_scores(index: dict, total: int, query_tokens: list) -> list:
         idf = math.log(1 + (total - df + 0.5) / (df + 0.5))
         for pos, tf in frequencies.items():
             length_norm = 1 - search_mod.BM25_B + search_mod.BM25_B * doc_lens[pos] / avg_len
-            scores[pos] += idf * tf * (search_mod.BM25_K1 + 1) / (
-                tf + search_mod.BM25_K1 * length_norm
+            scores[pos] += (
+                idf * tf * (search_mod.BM25_K1 + 1) / (tf + search_mod.BM25_K1 * length_norm)
             )
     return scores
 
@@ -166,9 +170,7 @@ def tfidf_scores(index: dict, total: int, query_tokens: list) -> list:
         df = len(stem_postings.get(stem, [])) or total
         return math.log(1 + total / df)
 
-    query_vec = {
-        stem: (1 + math.log(count)) * idf(stem) for stem, count in query_counts.items()
-    }
+    query_vec = {stem: (1 + math.log(count)) * idf(stem) for stem, count in query_counts.items()}
     query_norm = math.sqrt(sum(w * w for w in query_vec.values()))
     if query_norm == 0:
         return scores

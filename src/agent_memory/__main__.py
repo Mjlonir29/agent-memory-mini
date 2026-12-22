@@ -766,9 +766,15 @@ def cmd_recall(args) -> int:
             hybrid=getattr(args, "hybrid", False),
             store_path=(
                 _store_path(args)
-                if not (session or args.tag or args.tags or args.days is not None
-                        or args.after or args.before
-                        or passphrase)
+                if not (
+                    session
+                    or args.tag
+                    or args.tags
+                    or args.days is not None
+                    or args.after
+                    or args.before
+                    or passphrase
+                )
                 else None
             ),
         )

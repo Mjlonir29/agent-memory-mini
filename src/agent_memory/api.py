@@ -186,12 +186,14 @@ class Memory:
         # The index sidecar covers the whole plain store; filtered or
         # encrypted recall keeps the full scan over the filtered set.
         store_path = (
-            self.store_path
-            if session is None and tag is None and not self._passphrase
-            else None
+            self.store_path if session is None and tag is None and not self._passphrase else None
         )
         seeds = search_mod.recall(
-            records, query, limit=limit, semantic=semantic, hybrid=hybrid,
+            records,
+            query,
+            limit=limit,
+            semantic=semantic,
+            hybrid=hybrid,
             store_path=store_path,
         )
         if graph:
