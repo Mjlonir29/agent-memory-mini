@@ -128,7 +128,7 @@ def test_vector_cache_reuse_and_invalidation(tmp_path):
 def test_vector_cache_corruption_falls_back(tmp_path):
     records = _records()
     store = _store(tmp_path, records)
-    embeddings_mod.cache_path(store).write_text("not json", encoding="utf-8")
+    embeddings_mod.cache_path(store).write_bytes(b"not a binary cache")
     hits = search_mod.recall(records, "car", embed=True, embedder=FakeEmbedder(), store_path=store)
     assert hits[0]["id"] == "a"
 
@@ -200,7 +200,7 @@ def test_default_embedder_load_failure_is_graceful(monkeypatch):
 def test_cache_model_mismatch_and_unwritable_sidecar(tmp_path):
     records = _records()
     store = _store(tmp_path, records)
-    embeddings_mod.cache_path(store).write_text(
+    embeddings_mod.legacy_cache_path(store).write_text(
         json.dumps({"version": 1, "model": "other", "vectors": {}}), encoding="utf-8"
     )
     hits = search_mod.recall(records, "car", embed=True, embedder=FakeEmbedder(), store_path=store)

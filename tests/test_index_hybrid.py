@@ -56,22 +56,22 @@ def test_index_sidecar_reused_and_invalidated(tmp_path):
     search_mod.recall(records, "deploy", store_path=store)
     sidecar = index_mod.index_path(store)
     assert sidecar.exists()
-    first = sidecar.read_text(encoding="utf-8")
+    first = sidecar.read_bytes()
     search_mod.recall(records, "login", store_path=store)
-    assert sidecar.read_text(encoding="utf-8") == first
+    assert sidecar.read_bytes() == first
     records.append(
         {"id": "d", "text": "deploy again", "tags": [], "timestamp": "2026-12-21T00:00:00+00:00"}
     )
     _store(tmp_path, records)
     hits = search_mod.recall(records, "deploy", store_path=store)
     assert "d" in [r["id"] for r in hits]
-    assert sidecar.read_text(encoding="utf-8") != first
+    assert sidecar.read_bytes() != first
 
 
 def test_corrupt_index_falls_back(tmp_path):
     records = _records()
     store = _store(tmp_path, records)
-    index_mod.index_path(store).write_text("not json", encoding="utf-8")
+    index_mod.index_path(store).write_bytes(b"not a binary index")
     hits = search_mod.recall(records, "staging", store_path=store)
     assert [r["id"] for r in hits] == ["a"]
 
