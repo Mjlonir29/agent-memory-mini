@@ -375,6 +375,7 @@ def recall(
     embed: bool = False,
     embedder=None,
     store_path=None,
+    include_superseded: bool = False,
     now: datetime | None = None,
 ) -> list:
     """Return up to `limit` records.
@@ -410,7 +411,14 @@ def recall(
     scaled to the 0.0-1.0 cosine range. Notes sharing no stemmed term
     with the query do not match. An empty query lists newest first,
     exactly like keyword mode.
+    Outdated notes (superseded by another note, see conflict.py) are
+    excluded in every mode unless include_superseded=True.
     """
+    outdated = set()
+    if not include_superseded:
+        from . import conflict as conflict_mod
+
+        outdated = conflict_mod.superseded_ids(records)
     query_tokens = tokens(query)
     phrase = query.casefold() if exact else ""
     pattern = compile_regex(query) if regex else None
@@ -462,6 +470,8 @@ def recall(
     fused = hybrid_scores(bm25, tfidf, embed_scores) if hybrid and query_tokens and plain else None
     scored = []
     for i, r in enumerate(records):
+        if str(r.get("id", "")).strip().lower() in outdated:
+            continue
         score: float = 0.0
         exact_count = 0
         if exact:

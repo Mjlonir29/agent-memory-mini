@@ -66,6 +66,7 @@ from pathlib import Path
 
 from . import __version__
 from . import compact as compact_mod
+from . import conflict as conflict_mod
 from . import consolidate as consolidate_mod
 from . import crypto as crypto_mod
 from . import embeddings as embeddings_mod
@@ -447,12 +448,10 @@ def cmd_remember(args) -> int:
         if parsed.tzinfo is None:
             parsed = parsed.replace(tzinfo=timezone.utc)
         timestamp = parsed.isoformat()
-    decision = any(
-        [args.policy_key, args.scope, args.effective_from, args.valid_until, args.supersedes]
-    )
+    decision = any([args.policy_key, args.scope, args.effective_from, args.valid_until])
     if decision and not args.policy_key:
         print(
-            "error: --scope, --effective-from, --valid-until and --supersedes need --policy-key",
+            "error: --scope, --effective-from and --valid-until need --policy-key",
             file=sys.stderr,
         )
         return 2
@@ -480,13 +479,14 @@ def cmd_remember(args) -> int:
             return 2
         if target["id"] not in links:
             links.append(target["id"])
-    supersedes = None
-    if args.supersedes:
-        target = store_mod.find(store_path, args.supersedes, passphrase=passphrase)
+    supersedes = []
+    for item in getattr(args, "supersedes", None) or []:
+        target = store_mod.find(store_path, item, passphrase=passphrase)
         if target is None:
-            print(f"error: no unique note with id {args.supersedes!r}", file=sys.stderr)
+            print(f"error: no unique note with id {item!r}", file=sys.stderr)
             return 2
-        supersedes = target["id"]
+        if target["id"] not in supersedes:
+            supersedes.append(target["id"])
     if not text.strip():
         print("error: note text must not be empty", file=sys.stderr)
         return 2
@@ -643,6 +643,47 @@ def cmd_conflicts(args) -> int:
             "conflicts": found,
             "count": len(found),
         }
+    )
+    return 0
+
+
+def cmd_similar(args) -> int:
+    if not _validate_limit(args.limit):
+        print("error: --limit must be a positive integer", file=sys.stderr)
+        return 2
+    if not 0 < args.threshold <= 1:
+        print("error: --threshold must be above 0 and at most 1", file=sys.stderr)
+        return 2
+    if not args.text.strip():
+        print("error: similar text must not be empty", file=sys.stderr)
+        return 2
+    store_path = _store_path(args)
+    records = store_mod.load_all(store_path, passphrase=_passphrase_for(store_path))
+    tags = args.tags.split(",") if args.tags else None
+    found = conflict_mod.similar_notes(
+        records,
+        args.text,
+        limit=args.limit,
+        threshold=args.threshold,
+        tags=tags,
+        include_superseded=args.include_superseded,
+    )
+    _print_json(
+        {
+            "text": args.text,
+            "similar": [
+                {
+                    "id": item["note"].get("id", ""),
+                    "text": item["note"].get("text", ""),
+                    "tags": item["note"].get("tags", []),
+                    "similarity": item["similarity"],
+                    "shared_tokens": item["shared_tokens"],
+                }
+                for item in found
+            ],
+            "count": len(found),
+        },
+        single_line=args.json,
     )
     return 0
 
@@ -823,6 +864,15 @@ def cmd_recall(args) -> int:
     passphrase = _passphrase_for(_store_path(args))
     records = store_mod.load_all(_store_path(args), passphrase=passphrase)
     session = _default_session(args)
+    filtered = bool(
+        session or args.tag or args.tags or args.days is not None or args.after or args.before
+    )
+    if filtered and not getattr(args, "include_superseded", False):
+        # Outdated state comes from the whole store: a successor
+        # outside the filters still replaces its note. Unfiltered
+        # recall lets search exclude, keeping index positions aligned.
+        outdated = conflict_mod.superseded_ids(records)
+        records = [r for r in records if str(r.get("id", "")).strip().lower() not in outdated]
     if session:
         records = [r for r in records if r.get("session") == session]
     if args.tag:
@@ -847,6 +897,7 @@ def cmd_recall(args) -> int:
             semantic=args.semantic,
             hybrid=getattr(args, "hybrid", False),
             embed=getattr(args, "embed", False),
+            include_superseded=getattr(args, "include_superseded", False),
             store_path=(
                 _store_path(args)
                 if not (
@@ -872,6 +923,9 @@ def cmd_recall(args) -> int:
             _store_path(args), passphrase=_passphrase_for(_store_path(args))
         )
         results = graph_mod.expand(all_records, results)
+        if not getattr(args, "include_superseded", False):
+            outdated = conflict_mod.superseded_ids(all_records)
+            results = [r for r in results if str(r.get("id", "")).strip().lower() not in outdated]
     if args.format == "markdown":
         return _print_recall_text(_render_recall_markdown(results), out=args.out)
     if args.format == "jsonl":
@@ -2843,7 +2897,13 @@ def build_parser() -> argparse.ArgumentParser:
         "too, and cannot be combined with --valid-until.",
     )
     p.add_argument(
-        "--supersedes", default=None, help="ID or unique prefix of the note this decision replaces."
+        "--supersedes",
+        action="append",
+        default=None,
+        metavar="NOTE_ID",
+        help="ID or unique prefix of an outdated note this note replaces. "
+        "Repeatable. Works on plain notes too; replaced notes are stamped "
+        "superseded_by and excluded from recall by default.",
     )
     p.add_argument(
         "--link",
@@ -2937,6 +2997,28 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.set_defaults(func=cmd_conflicts)
 
+    p = sub.add_parser(
+        "similar",
+        help="Find active notes similar to a text (conflict candidates "
+        "a new note may need to supersede).",
+    )
+    p.add_argument("text", help="Candidate note text to compare against stored notes.")
+    p.add_argument("--limit", type=int, default=5)
+    p.add_argument(
+        "--threshold",
+        type=float,
+        default=0.3,
+        help="Minimum token-overlap similarity, above 0 and at most 1 (default: 0.3).",
+    )
+    p.add_argument("--tags", default=None, help="Tags the candidate would carry, comma-separated.")
+    p.add_argument(
+        "--include-superseded",
+        action="store_true",
+        help="Also compare against outdated notes (skipped by default).",
+    )
+    p.add_argument("--json", action="store_true", help="Print the JSON result on one line.")
+    p.set_defaults(func=cmd_similar)
+
     p = sub.add_parser("recall", help="Search notes by keyword, fuzzy match, regex.")
     p.add_argument("query")
     mode = p.add_mutually_exclusive_group()
@@ -2999,6 +3081,11 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Also return memory graph neighbours of the matches (explicit "
         "links and shared tags), marked _graph_via, ranked below matches.",
+    )
+    p.add_argument(
+        "--include-superseded",
+        action="store_true",
+        help="Also return outdated notes replaced via remember --supersedes (excluded by default).",
     )
     p.add_argument("--json", action="store_true", help="Print the JSON result on one line.")
     p.add_argument(

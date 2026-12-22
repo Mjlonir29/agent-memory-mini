@@ -22,6 +22,7 @@ import json
 import os
 from pathlib import Path
 
+from . import conflict as conflict_mod
 from . import extract as extract_mod
 from . import graph as graph_mod
 from . import resolve as resolve_mod
@@ -135,7 +136,7 @@ class Memory:
         scope: str | None = None,
         effective_from: str | None = None,
         valid_until: str | None = None,
-        supersedes: str | None = None,
+        supersedes=None,
         links: list | None = None,
     ) -> dict:
         """Save one note and return the stored record.
@@ -145,7 +146,13 @@ class Memory:
         :meth:`resolve` can answer point-in-time questions over notes
         saved here. ``links`` names other notes (id or unique prefix)
         this note is related to, for the memory graph; an unknown link
-        raises ValueError and nothing is saved.
+        raises ValueError and nothing is saved. ``supersedes`` names
+        the outdated note(s) this note replaces (one id or prefix, or
+        a list of them; plain notes too, no ``policy_key`` needed):
+        replaced notes are stamped ``superseded_by`` and excluded
+        from :meth:`recall` by default, while :meth:`resolve` still
+        uses them as point-in-time evidence. An unknown supersedes
+        id raises ValueError and nothing is saved.
         """
         resolved_links = []
         for link in links or []:
@@ -153,6 +160,16 @@ class Memory:
             if target is None:
                 raise ValueError(f"no unique note with id {link!r}")
             resolved_links.append(target["id"])
+        raw_supersedes = supersedes if isinstance(supersedes, (list, tuple)) else [supersedes]
+        resolved_supersedes = []
+        for item in raw_supersedes:
+            if not item:
+                continue
+            target = store_mod.find(self.store_path, item, passphrase=self._passphrase)
+            if target is None:
+                raise ValueError(f"no unique note with id {item!r}")
+            if target["id"] not in resolved_supersedes:
+                resolved_supersedes.append(target["id"])
         return store_mod.append(
             self.store_path,
             text,
@@ -162,7 +179,7 @@ class Memory:
             scope=scope,
             effective_from=effective_from,
             valid_until=valid_until,
-            supersedes=supersedes,
+            supersedes=resolved_supersedes,
             links=resolved_links,
             passphrase=self._passphrase,
         )
@@ -179,6 +196,7 @@ class Memory:
         embed: bool = False,
         embedder=None,
         graph: bool = False,
+        include_superseded: bool = False,
     ) -> list:
         """Return up to ``limit`` notes matching ``query``, best first.
 
@@ -191,14 +209,23 @@ class Memory:
         With ``graph=True`` the matches are followed by their memory
         graph neighbours (explicit links and shared tags), marked with
         ``_graph_via`` and ``_graph_weight``; expansion runs over the
-        whole store, not only the filtered records.
+        whole store, not only the filtered records. Outdated notes
+        (superseded by a newer note) are excluded unless
+        ``include_superseded=True``.
         """
-        records = self._filter(self._records(), session, tag)
+        all_records = self._records()
+        records = self._filter(all_records, session, tag)
+        filtered = session is not None or tag is not None
+        if filtered and not include_superseded:
+            # Outdated state comes from the whole store: a successor
+            # outside the session/tag filter still replaces its note.
+            outdated = conflict_mod.superseded_ids(all_records)
+            records = [r for r in records if str(r.get("id", "")).strip().lower() not in outdated]
         # The index sidecar covers the whole plain store; filtered or
         # encrypted recall keeps the full scan over the filtered set.
-        store_path = (
-            self.store_path if session is None and tag is None and not self._passphrase else None
-        )
+        # Unfiltered recall hands search the full store, so its own
+        # superseded exclusion keeps index positions aligned.
+        store_path = self.store_path if not filtered and not self._passphrase else None
         seeds = search_mod.recall(
             records,
             query,
@@ -208,9 +235,16 @@ class Memory:
             embed=embed,
             embedder=embedder if embedder is not None else self._embedder,
             store_path=store_path,
+            include_superseded=include_superseded or filtered,
         )
         if graph:
-            return graph_mod.expand(self._records(), seeds)
+            expanded = graph_mod.expand(all_records, seeds)
+            if not include_superseded:
+                outdated = conflict_mod.superseded_ids(all_records)
+                expanded = [
+                    r for r in expanded if str(r.get("id", "")).strip().lower() not in outdated
+                ]
+            return expanded
         return seeds
 
     def extract(
@@ -267,6 +301,35 @@ class Memory:
                     )
                 )
         return {**result, "saved": saved}
+
+    def similar(
+        self,
+        text: str,
+        *,
+        limit: int = 5,
+        threshold: float = 0.3,
+        tags: list | None = None,
+        include_superseded: bool = False,
+    ) -> list:
+        """Active notes similar to `text`, most similar first.
+
+        Conflict detection helper: before saving a new fact, check
+        which current notes it overlaps; when one is outdated by the
+        new fact, save with ``remember(..., supersedes=<id>)``.
+        Each item is ``{"note", "similarity", "shared_tokens"}``.
+        """
+        return conflict_mod.similar_notes(
+            self._records(),
+            text,
+            limit=limit,
+            threshold=threshold,
+            tags=tags,
+            include_superseded=include_superseded,
+        )
+
+    # Alias naming the use case: similar active notes are the
+    # conflict candidates a new note may need to supersede.
+    conflicts = similar
 
     def graph(self, note_id: str, *, depth: int = 1) -> list:
         """Memory graph neighbours of one note, best first.
