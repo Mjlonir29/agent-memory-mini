@@ -170,6 +170,17 @@ python -m agent_memory extract --from-file chat.txt --dry-run
 python -m agent_memory extract --from-file chat.txt
 python -m agent_memory extract "I live in Colombo. We decided to use PostgreSQL." --rules
 
+# Conflict / update: when a fact changes, supersede the outdated note.
+# The old note stays in the store stamped superseded_by (resolve still
+# uses it for point-in-time questions about the past), but recall
+# excludes it by default. --supersedes is repeatable and works on
+# plain notes, no --policy-key needed. similar finds the active notes
+# a candidate fact overlaps, before you save it
+python -m agent_memory similar "User lives in Kandy with family"
+python -m agent_memory remember "User lives in Kandy" --supersedes a1b2c3d4
+python -m agent_memory recall "User lives"                        # current note only
+python -m agent_memory recall "User lives" --include-superseded   # outdated too
+
 # Newest notes, or filtered
 python -m agent_memory list --limit 10
 python -m agent_memory list --tag bug
