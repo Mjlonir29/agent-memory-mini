@@ -93,9 +93,23 @@ class Memory:
         if passphrase is None:
             passphrase = os.environ.get(PASSPHRASE_ENV) or None
         self._passphrase = passphrase
+        self._cache_key: tuple | None = None
+        self._cache_records: list = []
 
     def _records(self) -> list:
-        return store_mod.load_all(self.store_path, passphrase=self._passphrase)
+        # Cache parsed records while the store file is unchanged, so
+        # repeated recall calls do not reparse the whole JSONL store.
+        try:
+            stat = self.store_path.stat()
+            key = (stat.st_size, stat.st_mtime_ns)
+        except OSError:
+            key = None
+        if key is not None and key == self._cache_key:
+            return list(self._cache_records)
+        records = store_mod.load_all(self.store_path, passphrase=self._passphrase)
+        self._cache_key = key
+        self._cache_records = records
+        return list(records)
 
     @staticmethod
     def _filter(records: list, session: str | None, tag: str | None) -> list:
@@ -156,18 +170,30 @@ class Memory:
         session: str | None = None,
         tag: str | None = None,
         semantic: bool = False,
+        hybrid: bool = False,
         graph: bool = False,
     ) -> list:
         """Return up to ``limit`` notes matching ``query``, best first.
 
         Same BM25 plus recency ranking as ``agent-memory recall``.
+        ``hybrid=True`` fuses BM25 and TF-IDF semantic rankings.
         With ``graph=True`` the matches are followed by their memory
         graph neighbours (explicit links and shared tags), marked with
         ``_graph_via`` and ``_graph_weight``; expansion runs over the
         whole store, not only the filtered records.
         """
         records = self._filter(self._records(), session, tag)
-        seeds = search_mod.recall(records, query, limit=limit, semantic=semantic)
+        # The index sidecar covers the whole plain store; filtered or
+        # encrypted recall keeps the full scan over the filtered set.
+        store_path = (
+            self.store_path
+            if session is None and tag is None and not self._passphrase
+            else None
+        )
+        seeds = search_mod.recall(
+            records, query, limit=limit, semantic=semantic, hybrid=hybrid,
+            store_path=store_path,
+        )
         if graph:
             return graph_mod.expand(self._records(), seeds)
         return seeds

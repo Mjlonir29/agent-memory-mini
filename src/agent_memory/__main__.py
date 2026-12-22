@@ -738,7 +738,8 @@ def cmd_recall(args) -> int:
         before = _parse_date(args.before, "--before")
         if before is None:
             return 2
-    records = store_mod.load_all(_store_path(args), passphrase=_passphrase_for(_store_path(args)))
+    passphrase = _passphrase_for(_store_path(args))
+    records = store_mod.load_all(_store_path(args), passphrase=passphrase)
     session = _default_session(args)
     if session:
         records = [r for r in records if r.get("session") == session]
@@ -762,6 +763,14 @@ def cmd_recall(args) -> int:
             fuzzy=args.fuzzy,
             regex=args.regex,
             semantic=args.semantic,
+            hybrid=getattr(args, "hybrid", False),
+            store_path=(
+                _store_path(args)
+                if not (session or args.tag or args.tags or args.days is not None
+                        or args.after or args.before
+                        or passphrase)
+                else None
+            ),
         )
     except re.error as exc:
         print(f"error: invalid regex {args.query!r}: {exc}", file=sys.stderr)
@@ -2795,6 +2804,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--regex",
         action="store_true",
         help="Match the query as a regular expression over note text, ignoring case.",
+    )
+    mode.add_argument(
+        "--hybrid",
+        action="store_true",
+        help="Fuse BM25 keyword and TF-IDF semantic rankings (reciprocal rank fusion).",
     )
     mode.add_argument(
         "--semantic",

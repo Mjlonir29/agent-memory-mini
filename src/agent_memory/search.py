@@ -25,6 +25,12 @@ match still ranks above a prefix match at an equal score.
 The `search` command is a plain text search over note text only (tags do
 not count as matches): see `search_text` for its ranking.
 
+Hybrid mode (`recall --hybrid`) fuses the BM25 and TF-IDF rankings
+with reciprocal rank fusion, so notes matching exact keywords and
+notes matching stemmed concepts both surface. When a plain store path
+is passed, BM25 and TF-IDF scores come from the persistent inverted
+index sidecar in `index.py`, with a silent full-scan fallback.
+
 Semantic mode (`recall --semantic`) ranks by TF-IDF cosine similarity
 over the whole note vocabulary instead of BM25: every term in a note
 contributes to its vector, rare terms weigh more, repeated terms count
@@ -250,6 +256,27 @@ def tfidf_scores(records: list, query_tokens: list) -> list:
     return scores
 
 
+RRF_K = 60
+
+
+def hybrid_scores(bm25: list, tfidf: list) -> list:
+    """Reciprocal rank fusion of BM25 and TF-IDF rankings.
+
+    Only positive scores rank; a note found by both rankings beats a
+    note found by one. Ranks are 1-based, ties share file order.
+    """
+    fused = [0.0] * len(bm25)
+    for scores in (bm25, tfidf):
+        ranked = sorted(
+            (i for i, score in enumerate(scores) if score > 0),
+            key=lambda i: (scores[i], i),
+            reverse=True,
+        )
+        for rank, i in enumerate(ranked, 1):
+            fused[i] += 1.0 / (RRF_K + rank)
+    return fused
+
+
 def score_record(
     record: dict,
     query_tokens: list,
@@ -336,6 +363,8 @@ def recall(
     fuzzy: bool = False,
     regex: bool = False,
     semantic: bool = False,
+    hybrid: bool = False,
+    store_path=None,
     now: datetime | None = None,
 ) -> list:
     """Return up to `limit` records.
@@ -356,6 +385,10 @@ def recall(
     regex=True: treat the query as a regular expression over note text only,
     ignoring case. All matches have equal scores, so both sort modes return
     newest first. Raises re.error for an invalid pattern.
+    hybrid=True: fuse BM25 and TF-IDF rankings with reciprocal rank
+    fusion; notes matching either ranking can surface. store_path
+    enables the persistent index sidecar for plain (unfiltered,
+    unencrypted) stores, with silent fallback to the full scan.
     semantic=True: rank by TF-IDF cosine similarity over stemmed note
     terms (see `tfidf_scores`), with the same recency bonus on top
     scaled to the 0.0-1.0 cosine range. Notes sharing no stemmed term
@@ -368,16 +401,34 @@ def recall(
     now = now or datetime.now(timezone.utc)
     # BM25 statistics cover every record handed in, matched or not; the
     # other modes keep their equal-score behaviour and skip it.
-    bm25 = (
-        bm25_scores(records, query_tokens)
-        if query_tokens and not (exact or regex or fuzzy or semantic)
-        else [0.0] * len(records)
-    )
-    tfidf = (
-        tfidf_scores(records, query_tokens)
-        if query_tokens and semantic and not (exact or regex or fuzzy)
-        else [0.0] * len(records)
-    )
+    plain = not (exact or regex or fuzzy)
+    index = None
+    if query_tokens and plain and store_path is not None:
+        try:
+            from . import index as index_mod
+
+            index = index_mod.load_or_build(store_path, records)
+        except Exception:
+            index = None
+    if query_tokens and plain and (hybrid or not semantic):
+        if index is not None:
+            from . import index as index_mod
+
+            bm25 = index_mod.bm25_scores(index, len(records), query_tokens)
+        else:
+            bm25 = bm25_scores(records, query_tokens)
+    else:
+        bm25 = [0.0] * len(records)
+    if query_tokens and plain and (hybrid or semantic):
+        if index is not None:
+            from . import index as index_mod
+
+            tfidf = index_mod.tfidf_scores(index, len(records), query_tokens)
+        else:
+            tfidf = tfidf_scores(records, query_tokens)
+    else:
+        tfidf = [0.0] * len(records)
+    fused = hybrid_scores(bm25, tfidf) if hybrid and query_tokens and plain else None
     scored = []
     for i, r in enumerate(records):
         score: float = 0.0
@@ -388,6 +439,12 @@ def recall(
             score = int(pattern is not None and pattern.search(r.get("text", "")) is not None)
         elif fuzzy:
             score = fuzzy_score_record(r, query_tokens) if query_tokens else 0
+        elif hybrid and query_tokens and plain:
+            if fused is None or fused[i] == 0:
+                continue
+            # RRF scores span roughly 0.016-0.033; scale recency to match.
+            score = fused[i] + recency_bonus(r, now) / 100
+            exact_count = exact_token_count(r, query_tokens)
         elif semantic and query_tokens:
             # Cosine similarity is 0.0-1.0, so scale the recency bonus
             # down by the same factor BM25 scores roughly span; a note
