@@ -145,7 +145,7 @@ python -m agent_memory recall --semantic "deploying database migration failure"
 
 # Hybrid: fuse keyword (BM25) and semantic (TF-IDF) rankings, so exact
 # matches and stemmed concept matches surface together. Plain stores
-# also get a persistent index sidecar (<store>.index.json) so recall
+# also get a persistent binary index sidecar (<store>.index.bin) so recall
 # scores candidate notes from postings instead of rescanning the store
 python -m agent_memory recall --hybrid "deploying database migration failure"
 
@@ -154,7 +154,8 @@ python -m agent_memory recall --hybrid "deploying database migration failure"
 # optional extra - fastembed (ONNX, no torch), no API key, the model
 # (BAAI/bge-small-en-v1.5, override with AGENT_MEMORY_EMBED_MODEL)
 # downloads once and then works offline. Note vectors are cached in a
-# <store>.embed.json sidecar for plain stores. When the extra is
+# compact binary <store>.embed.bin sidecar for plain stores
+# (unit-normalised float32 vectors, scored by dot product). When the extra is
 # installed, --hybrid includes the embedding ranking automatically.
 pip install "agent-memory-mini[embeddings]"
 python -m agent_memory recall --embed "car"
