@@ -22,6 +22,7 @@ import json
 import os
 from pathlib import Path
 
+from . import extract as extract_mod
 from . import graph as graph_mod
 from . import resolve as resolve_mod
 from . import search as search_mod
@@ -211,6 +212,61 @@ class Memory:
         if graph:
             return graph_mod.expand(self._records(), seeds)
         return seeds
+
+    def extract(
+        self,
+        text: str,
+        *,
+        dry_run: bool = False,
+        tags: list | None = None,
+        session: str | None = None,
+        source: str | None = None,
+        extractor=None,
+        use_ollama: bool = True,
+        fallback: bool = True,
+        model: str | None = None,
+        ollama_url: str | None = None,
+    ) -> dict:
+        """Extract facts from conversation `text` and save each as a note.
+
+        Uses a local Ollama model when reachable (no API key, nothing
+        leaves the machine) and falls back to a rule heuristic when it
+        is not, unless ``fallback=False``. ``use_ollama=False`` forces
+        the rules; an injected ``extractor`` callable replaces both.
+        Saved notes are tagged ``extracted`` (plus any `tags` and the
+        extractor's own tags) and carry ``source`` / ``extract_method``
+        fields. With ``dry_run=True`` nothing is saved, so the facts
+        can be previewed first. Returns ``{"method", "model", "facts",
+        "saved"}`` where ``saved`` holds the stored records (empty on
+        a dry run). Raises ValueError on empty text and
+        ``extract.ExtractionUnavailable`` when Ollama is required but
+        unreachable.
+        """
+        result = extract_mod.extract_facts(
+            text,
+            extractor=extractor,
+            use_ollama=use_ollama,
+            fallback=fallback,
+            url=ollama_url,
+            model=model,
+        )
+        saved = []
+        if not dry_run:
+            for fact in result["facts"]:
+                saved.append(
+                    store_mod.append(
+                        self.store_path,
+                        fact["text"],
+                        tags=["extracted", *(tags or []), *fact["tags"]],
+                        session=session or self.session,
+                        passphrase=self._passphrase,
+                        extra={
+                            "source": source or "extract",
+                            "extract_method": result["method"],
+                        },
+                    )
+                )
+        return {**result, "saved": saved}
 
     def graph(self, note_id: str, *, depth: int = 1) -> list:
         """Memory graph neighbours of one note, best first.

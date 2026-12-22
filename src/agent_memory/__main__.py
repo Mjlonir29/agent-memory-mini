@@ -69,6 +69,7 @@ from . import compact as compact_mod
 from . import consolidate as consolidate_mod
 from . import crypto as crypto_mod
 from . import embeddings as embeddings_mod
+from . import extract as extract_mod
 from . import gitsync as gitsync_mod
 from . import graph as graph_mod
 from . import handoff as handoff_mod
@@ -527,6 +528,86 @@ def cmd_remember(args) -> int:
         return 2
     _maybe_commit_store(_store_path(args), f"remember {record['id']}: {_short_text(text)}")
     _print_json(record)
+    return 0
+
+
+def cmd_extract(args) -> int:
+    sources = [bool(args.text), bool(args.from_file), bool(args.stdin)]
+    if sum(sources) != 1:
+        print(
+            "error: give the conversation as a text argument, --from-file FILE or --stdin",
+            file=sys.stderr,
+        )
+        return 2
+    if args.from_file:
+        path = Path(args.from_file).expanduser()
+        try:
+            text = path.read_text(encoding="utf-8-sig")
+        except FileNotFoundError:
+            print(f"error: no such file: {path}", file=sys.stderr)
+            return 2
+        except (OSError, UnicodeDecodeError) as exc:
+            print(f"error: cannot read {path}: {exc}", file=sys.stderr)
+            return 2
+        source = args.source or str(path)
+    elif args.stdin:
+        text = sys.stdin.read()
+        source = args.source or "stdin"
+    else:
+        text = args.text
+        source = args.source or "extract"
+    if not text.strip():
+        print("error: nothing to extract from: input is empty", file=sys.stderr)
+        return 2
+    try:
+        result = extract_mod.extract_facts(
+            text,
+            use_ollama=not args.rules,
+            fallback=not args.no_fallback,
+            url=args.ollama_url,
+            model=args.model,
+            timeout=args.timeout,
+        )
+    except extract_mod.ExtractionUnavailable as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    saved = []
+    if not args.dry_run:
+        store_path = _store_path(args)
+        passphrase = _passphrase_for(store_path)
+        extra_tags = [t for t in (args.tags or "").split(",") if t.strip()]
+        for fact in result["facts"]:
+            saved.append(
+                store_mod.append(
+                    store_path,
+                    fact["text"],
+                    tags=["extracted", *extra_tags, *fact["tags"]],
+                    session=_default_session(args, default="default"),
+                    passphrase=passphrase,
+                    extra={"source": source, "extract_method": result["method"]},
+                )
+            )
+    payload = {
+        "method": result["method"],
+        "model": result["model"],
+        "dry_run": bool(args.dry_run),
+        "facts": result["facts"],
+        "saved": saved,
+    }
+    if args.json:
+        _print_json(payload, single_line=True)
+    else:
+        label = result["method"] + (f" ({result['model']})" if result["model"] else "")
+        verb = "would save" if args.dry_run else "saved"
+        print(f"Extracted {len(result['facts'])} fact(s) via {label}; {verb}:")
+        for fact in result["facts"]:
+            tags = f" [{', '.join(fact['tags'])}]" if fact["tags"] else ""
+            print(f"- {fact['text']}{tags}")
+        if not result["facts"]:
+            print("- (none found)")
     return 0
 
 
@@ -2773,6 +2854,64 @@ def build_parser() -> argparse.ArgumentParser:
         "memory graph. Repeatable.",
     )
     p.set_defaults(func=cmd_remember)
+
+    p = sub.add_parser(
+        "extract",
+        help="Extract facts from conversation text and save each as a note "
+        "(local Ollama when reachable, rule fallback otherwise).",
+    )
+    p.add_argument("text", nargs="?", default=None, help="Conversation text to extract from.")
+    p.add_argument(
+        "--from-file",
+        default=None,
+        metavar="FILE",
+        help="Read the conversation from FILE (UTF-8) instead of an argument.",
+    )
+    p.add_argument("--stdin", action="store_true", help="Read the conversation from stdin.")
+    p.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Preview the extracted facts without saving anything.",
+    )
+    p.add_argument(
+        "--rules",
+        action="store_true",
+        help="Skip Ollama and use the rule-based heuristic only.",
+    )
+    p.add_argument(
+        "--no-fallback",
+        action="store_true",
+        help="Fail instead of falling back to rules when Ollama is unreachable.",
+    )
+    p.add_argument(
+        "--model",
+        default=None,
+        help="Ollama model (default: AGENT_MEMORY_OLLAMA_MODEL or llama3.2).",
+    )
+    p.add_argument(
+        "--ollama-url",
+        default=None,
+        help="Ollama base URL (default: AGENT_MEMORY_OLLAMA_URL or http://127.0.0.1:11434).",
+    )
+    p.add_argument(
+        "--timeout",
+        type=float,
+        default=60.0,
+        help="Ollama request timeout in seconds (default: 60).",
+    )
+    p.add_argument("--tags", default=None, help="Extra tags for saved facts, comma-separated.")
+    p.add_argument(
+        "--session",
+        default=None,
+        help="Session for saved facts (default: the config file session, else 'default').",
+    )
+    p.add_argument(
+        "--source",
+        default=None,
+        help="Provenance label stored on saved facts (default: the file path, stdin or extract).",
+    )
+    p.add_argument("--json", action="store_true", help="Print the result as single-line JSON.")
+    p.set_defaults(func=cmd_extract)
 
     p = sub.add_parser("resolve", help="Look up one decision at a point in time.")
     p.add_argument("policy_key", help="Decision to look up, e.g. login.rate_limit.")
