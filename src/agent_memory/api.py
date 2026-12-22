@@ -79,6 +79,8 @@ class Memory:
     the CLI resolution rules. ``session`` is the default session for
     notes saved through this handle. ``passphrase`` unlocks an
     encrypted store; when omitted, ``AGENT_MEMORY_PASSPHRASE`` is used.
+    ``embedder`` is an optional texts-to-vectors callable for
+    embedding recall; without it the optional embeddings extra is used.
     """
 
     def __init__(
@@ -87,12 +89,14 @@ class Memory:
         *,
         session: str = "default",
         passphrase: str | None = None,
+        embedder=None,
     ) -> None:
         self.store_path = resolve_store_path(store)
         self.session = session or "default"
         if passphrase is None:
             passphrase = os.environ.get(PASSPHRASE_ENV) or None
         self._passphrase = passphrase
+        self._embedder = embedder
         self._cache_key: tuple | None = None
         self._cache_records: list = []
 
@@ -171,12 +175,18 @@ class Memory:
         tag: str | None = None,
         semantic: bool = False,
         hybrid: bool = False,
+        embed: bool = False,
+        embedder=None,
         graph: bool = False,
     ) -> list:
         """Return up to ``limit`` notes matching ``query``, best first.
 
         Same BM25 plus recency ranking as ``agent-memory recall``.
-        ``hybrid=True`` fuses BM25 and TF-IDF semantic rankings.
+        ``hybrid=True`` fuses BM25 and TF-IDF semantic rankings, plus
+        the embedding ranking when the optional embeddings extra is
+        installed or an embedder is injected. ``embed=True`` ranks by
+        local embedding similarity and raises
+        ``embeddings.EmbeddingsUnavailable`` without the extra.
         With ``graph=True`` the matches are followed by their memory
         graph neighbours (explicit links and shared tags), marked with
         ``_graph_via`` and ``_graph_weight``; expansion runs over the
@@ -194,6 +204,8 @@ class Memory:
             limit=limit,
             semantic=semantic,
             hybrid=hybrid,
+            embed=embed,
+            embedder=embedder if embedder is not None else self._embedder,
             store_path=store_path,
         )
         if graph:

@@ -1,4 +1,4 @@
-"""Keyword, fuzzy, regex and exact phrase recall: simple, explainable, no embeddings.
+"""Keyword, fuzzy, regex, exact, semantic, hybrid and embedding recall.
 
 Keyword recall ranks by BM25 over the notes being searched (text + tags):
 term frequency saturates instead of counting without limit, rare query
@@ -27,9 +27,17 @@ not count as matches): see `search_text` for its ranking.
 
 Hybrid mode (`recall --hybrid`) fuses the BM25 and TF-IDF rankings
 with reciprocal rank fusion, so notes matching exact keywords and
-notes matching stemmed concepts both surface. When a plain store path
-is passed, BM25 and TF-IDF scores come from the persistent inverted
-index sidecar in `index.py`, with a silent full-scan fallback.
+notes matching stemmed concepts both surface. When the optional
+embeddings extra is installed (see `embeddings.py`), the embedding
+ranking joins the fusion too. When a plain store path is passed,
+BM25 and TF-IDF scores come from the persistent inverted index
+sidecar in `index.py`, with a silent full-scan fallback.
+
+Embedding mode (`recall --embed`) ranks by cosine similarity to a
+local embedding model, so a note about a vehicle matches a query
+about a car even with no shared words. It needs the optional
+``agent-memory-mini[embeddings]`` extra; without it, recall raises
+``embeddings.EmbeddingsUnavailable`` with the install hint.
 
 Semantic mode (`recall --semantic`) ranks by TF-IDF cosine similarity
 over the whole note vocabulary instead of BM25: every term in a note
@@ -259,14 +267,14 @@ def tfidf_scores(records: list, query_tokens: list) -> list:
 RRF_K = 60
 
 
-def hybrid_scores(bm25: list, tfidf: list) -> list:
-    """Reciprocal rank fusion of BM25 and TF-IDF rankings.
+def hybrid_scores(*score_lists: list) -> list:
+    """Reciprocal rank fusion of two or more rankings.
 
-    Only positive scores rank; a note found by both rankings beats a
-    note found by one. Ranks are 1-based, ties share file order.
+    Only positive scores rank; a note found by several rankings beats
+    a note found by one. Ranks are 1-based, ties share file order.
     """
-    fused = [0.0] * len(bm25)
-    for scores in (bm25, tfidf):
+    fused = [0.0] * max((len(scores) for scores in score_lists), default=0)
+    for scores in score_lists:
         ranked = sorted(
             (i for i, score in enumerate(scores) if score > 0),
             key=lambda i: (scores[i], i),
@@ -364,6 +372,8 @@ def recall(
     regex: bool = False,
     semantic: bool = False,
     hybrid: bool = False,
+    embed: bool = False,
+    embedder=None,
     store_path=None,
     now: datetime | None = None,
 ) -> list:
@@ -386,9 +396,15 @@ def recall(
     ignoring case. All matches have equal scores, so both sort modes return
     newest first. Raises re.error for an invalid pattern.
     hybrid=True: fuse BM25 and TF-IDF rankings with reciprocal rank
-    fusion; notes matching either ranking can surface. store_path
-    enables the persistent index sidecar for plain (unfiltered,
-    unencrypted) stores, with silent fallback to the full scan.
+    fusion, plus the embedding ranking when the optional embeddings
+    extra is installed or an `embedder` callable is injected; notes
+    matching any ranking can surface. store_path enables the
+    persistent index sidecar for plain (unfiltered, unencrypted)
+    stores, with silent fallback to the full scan.
+    embed=True: rank by local embedding cosine similarity (see
+    `embeddings.py`); notes with no positive similarity do not match.
+    Raises embeddings.EmbeddingsUnavailable when the optional extra
+    is missing and no `embedder` callable is injected.
     semantic=True: rank by TF-IDF cosine similarity over stemmed note
     terms (see `tfidf_scores`), with the same recency bonus on top
     scaled to the 0.0-1.0 cosine range. Notes sharing no stemmed term
@@ -410,7 +426,7 @@ def recall(
             index = index_mod.load_or_build(store_path, records)
         except Exception:
             index = None
-    if query_tokens and plain and (hybrid or not semantic):
+    if query_tokens and plain and (hybrid or not (semantic or embed)):
         if index is not None:
             from . import index as index_mod
 
@@ -428,7 +444,22 @@ def recall(
             tfidf = tfidf_scores(records, query_tokens)
     else:
         tfidf = [0.0] * len(records)
-    fused = hybrid_scores(bm25, tfidf) if hybrid and query_tokens and plain else None
+    embed_scores = [0.0] * len(records)
+    if plain and query.strip() and (embed or hybrid):
+        from . import embeddings as embeddings_mod
+
+        if embed:
+            embed_scores = embeddings_mod.embedding_scores(
+                records, query, embedder=embedder, store_path=store_path
+            )
+        elif embedder is not None or embeddings_mod.available():
+            try:
+                embed_scores = embeddings_mod.embedding_scores(
+                    records, query, embedder=embedder, store_path=store_path
+                )
+            except embeddings_mod.EmbeddingsUnavailable:
+                embed_scores = [0.0] * len(records)
+    fused = hybrid_scores(bm25, tfidf, embed_scores) if hybrid and query_tokens and plain else None
     scored = []
     for i, r in enumerate(records):
         score: float = 0.0
@@ -444,6 +475,11 @@ def recall(
                 continue
             # RRF scores span roughly 0.016-0.033; scale recency to match.
             score = fused[i] + recency_bonus(r, now) / 100
+            exact_count = exact_token_count(r, query_tokens)
+        elif embed and query.strip():
+            if embed_scores[i] == 0:
+                continue
+            score = embed_scores[i] + recency_bonus(r, now) / 10
             exact_count = exact_token_count(r, query_tokens)
         elif semantic and query_tokens:
             # Cosine similarity is 0.0-1.0, so scale the recency bonus
@@ -465,7 +501,7 @@ def recall(
             score = 0
         scored.append((score, exact_count, i, r))
     # Keep only matches when there is a query; empty query lists newest.
-    if query_tokens or exact or regex:
+    if query_tokens or exact or regex or (embed and query.strip()):
         scored = [s for s in scored if s[0] > 0]
     if sort == "recency":
         scored.sort(key=lambda s: s[2], reverse=True)

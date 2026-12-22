@@ -68,6 +68,7 @@ from . import __version__
 from . import compact as compact_mod
 from . import consolidate as consolidate_mod
 from . import crypto as crypto_mod
+from . import embeddings as embeddings_mod
 from . import gitsync as gitsync_mod
 from . import graph as graph_mod
 from . import handoff as handoff_mod
@@ -764,6 +765,7 @@ def cmd_recall(args) -> int:
             regex=args.regex,
             semantic=args.semantic,
             hybrid=getattr(args, "hybrid", False),
+            embed=getattr(args, "embed", False),
             store_path=(
                 _store_path(args)
                 if not (
@@ -780,6 +782,9 @@ def cmd_recall(args) -> int:
         )
     except re.error as exc:
         print(f"error: invalid regex {args.query!r}: {exc}", file=sys.stderr)
+        return 2
+    except embeddings_mod.EmbeddingsUnavailable as exc:
+        print(f"error: {exc}", file=sys.stderr)
         return 2
     if getattr(args, "graph", False):
         all_records = store_mod.load_all(
@@ -2814,7 +2819,13 @@ def build_parser() -> argparse.ArgumentParser:
     mode.add_argument(
         "--hybrid",
         action="store_true",
-        help="Fuse BM25 keyword and TF-IDF semantic rankings (reciprocal rank fusion).",
+        help="Fuse BM25, TF-IDF and (when installed) embedding rankings (reciprocal rank fusion).",
+    )
+    mode.add_argument(
+        "--embed",
+        action="store_true",
+        help="Rank by local embedding similarity (needs the optional "
+        "agent-memory-mini[embeddings] extra, no API key).",
     )
     mode.add_argument(
         "--semantic",
