@@ -9,12 +9,24 @@ from agent_memory import search as search_mod
 
 def _records():
     return [
-        {"id": "a", "text": "deploying the staging gate", "tags": ["ops"],
-         "timestamp": "2026-12-20T00:00:00+00:00"},
-        {"id": "b", "text": "login logout logs", "tags": [],
-         "timestamp": "2026-12-20T00:00:00+00:00"},
-        {"id": "c", "text": "deployment checklist for production", "tags": ["ops"],
-         "timestamp": "2026-12-20T00:00:00+00:00"},
+        {
+            "id": "a",
+            "text": "deploying the staging gate",
+            "tags": ["ops"],
+            "timestamp": "2026-12-20T00:00:00+00:00",
+        },
+        {
+            "id": "b",
+            "text": "login logout logs",
+            "tags": [],
+            "timestamp": "2026-12-20T00:00:00+00:00",
+        },
+        {
+            "id": "c",
+            "text": "deployment checklist for production",
+            "tags": ["ops"],
+            "timestamp": "2026-12-20T00:00:00+00:00",
+        },
     ]
 
 
@@ -47,8 +59,9 @@ def test_index_sidecar_reused_and_invalidated(tmp_path):
     first = sidecar.read_text(encoding="utf-8")
     search_mod.recall(records, "login", store_path=store)
     assert sidecar.read_text(encoding="utf-8") == first
-    records.append({"id": "d", "text": "deploy again", "tags": [],
-                    "timestamp": "2026-12-21T00:00:00+00:00"})
+    records.append(
+        {"id": "d", "text": "deploy again", "tags": [], "timestamp": "2026-12-21T00:00:00+00:00"}
+    )
     _store(tmp_path, records)
     hits = search_mod.recall(records, "deploy", store_path=store)
     assert "d" in [r["id"] for r in hits]
