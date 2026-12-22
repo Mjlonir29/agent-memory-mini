@@ -143,6 +143,12 @@ python -m agent_memory recall --regex "bug #[0-9]+"
 # Combines with --session, --tag, --days, --limit and --sort as usual
 python -m agent_memory recall --semantic "deploying database migration failure"
 
+# Hybrid: fuse keyword (BM25) and semantic (TF-IDF) rankings, so exact
+# matches and stemmed concept matches surface together. Plain stores
+# also get a persistent index sidecar (<store>.index.json) so recall
+# scores candidate notes from postings instead of rescanning the store
+python -m agent_memory recall --hybrid "deploying database migration failure"
+
 # Newest notes, or filtered
 python -m agent_memory list --limit 10
 python -m agent_memory list --tag bug

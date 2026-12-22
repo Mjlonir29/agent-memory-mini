@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- Hybrid recall: `agent-memory recall --hybrid` and `Memory.recall(hybrid=True)` fuse the BM25 keyword ranking and the TF-IDF semantic ranking with reciprocal rank fusion, so exact keyword matches and stemmed concept matches surface together. Default, semantic, fuzzy, regex and exact recall are unchanged.
+- Persistent inverted index sidecar (`<store>.index.json`) for plain unfiltered stores: BM25 and TF-IDF scores come from token postings instead of retokenising every note per query, keyed by store size and modification time with silent fallback to the full scan on any mismatch or corruption. Encrypted and filtered recall never use it. The Python API also caches parsed records while the store file is unchanged.
+
 ## [0.9.0] - 2026-12-21
 
 ### Added
