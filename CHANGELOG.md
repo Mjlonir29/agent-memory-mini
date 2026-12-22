@@ -8,6 +8,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Optional local embeddings: `pip install "agent-memory-mini[embeddings]"` adds fastembed (ONNX, no torch, no API key, model `BAAI/bge-small-en-v1.5` by default, override with `AGENT_MEMORY_EMBED_MODEL`), then `agent-memory recall --embed "car"` ranks notes by embedding cosine similarity so a note about a vehicle matches with no shared words, and `Memory.recall(embed=True)` does the same from Python (an embedder callable can also be injected). Note vectors cache in a `<store>.embed.json` sidecar for plain unfiltered stores, keyed by note id and text hash; encrypted and filtered recall never write it. Without the extra, `--embed` fails with the install hint and `--hybrid` keeps its BM25 plus TF-IDF fusion; with the extra, `--hybrid` includes the embedding ranking automatically. The core install stays dependency-free.
+
 - Hybrid recall: `agent-memory recall --hybrid` and `Memory.recall(hybrid=True)` fuse the BM25 keyword ranking and the TF-IDF semantic ranking with reciprocal rank fusion, so exact keyword matches and stemmed concept matches surface together. Default, semantic, fuzzy, regex and exact recall are unchanged.
 - Persistent inverted index sidecar (`<store>.index.json`) for plain unfiltered stores: BM25 and TF-IDF scores come from token postings instead of retokenising every note per query, keyed by store size and modification time with silent fallback to the full scan on any mismatch or corruption. Encrypted and filtered recall never use it. The Python API also caches parsed records while the store file is unchanged.
 

@@ -149,6 +149,16 @@ python -m agent_memory recall --semantic "deploying database migration failure"
 # scores candidate notes from postings instead of rescanning the store
 python -m agent_memory recall --hybrid "deploying database migration failure"
 
+# Embeddings (optional): rank by meaning with a small local model, so
+# "car" finds a note about a "vehicle" with no shared words. Needs the
+# optional extra - fastembed (ONNX, no torch), no API key, the model
+# (BAAI/bge-small-en-v1.5, override with AGENT_MEMORY_EMBED_MODEL)
+# downloads once and then works offline. Note vectors are cached in a
+# <store>.embed.json sidecar for plain stores. When the extra is
+# installed, --hybrid includes the embedding ranking automatically.
+pip install "agent-memory-mini[embeddings]"
+python -m agent_memory recall --embed "car"
+
 # Newest notes, or filtered
 python -m agent_memory list --limit 10
 python -m agent_memory list --tag bug
