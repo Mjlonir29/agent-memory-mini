@@ -68,11 +68,53 @@ def tokens(text: str) -> list:
     return _TOKEN.findall((text or "").lower())
 
 
+_time_cache: dict = {}
+
+
 def _record_time(record: dict) -> datetime | None:
     """Note time from `timestamp`, falling back to `recorded_at`.
 
     Naive timestamps are read as UTC. Returns None when neither field parses.
+    Parsed values are cached by their raw strings: recall computes a
+    recency bonus for every match, and re-parsing the same ISO strings
+    on every query was a measurable slice of warm latency.
     """
+    cache_key: tuple | None = (record.get("timestamp"), record.get("recorded_at"))
+    try:
+        return _time_cache[cache_key]
+    except KeyError:
+        pass
+    except TypeError:  # unhashable field values in a hand-edited store
+        cache_key = None
+    parsed_time = _parse_record_time(record)
+    if cache_key is not None:
+        if len(_time_cache) > 20000:
+            _time_cache.clear()
+        _time_cache[cache_key] = parsed_time
+    return parsed_time
+
+
+_epoch_cache: dict = {}
+
+
+def _record_epoch(record: dict) -> float | None:
+    cache_key: tuple | None = (record.get("timestamp"), record.get("recorded_at"))
+    try:
+        return _epoch_cache[cache_key]
+    except KeyError:
+        pass
+    except TypeError:
+        cache_key = None
+    noted_at = _parse_record_time(record)
+    epoch = noted_at.timestamp() if noted_at is not None else None
+    if cache_key is not None:
+        if len(_epoch_cache) > 20000:
+            _epoch_cache.clear()
+        _epoch_cache[cache_key] = epoch
+    return epoch
+
+
+def _parse_record_time(record: dict) -> datetime | None:
     for field in ("timestamp", "recorded_at"):
         raw = record.get(field)
         if not raw:
@@ -93,11 +135,11 @@ def recency_bonus(record: dict, now: datetime | None = None) -> float:
     A note dated in the future counts as new. A record without a usable
     timestamp gets no bonus, so it ranks on keyword hits alone.
     """
-    noted_at = _record_time(record)
-    if noted_at is None:
+    epoch = _record_epoch(record)
+    if epoch is None:
         return 0.0
     now = now or datetime.now(timezone.utc)
-    age_days = max(0.0, (now - noted_at).total_seconds() / 86400)
+    age_days = max(0.0, (now.timestamp() - epoch) / 86400)
     return RECENCY_MAX_BONUS * 0.5 ** (age_days / RECENCY_HALF_LIFE_DAYS)
 
 
@@ -128,8 +170,7 @@ def keyword_score(record: dict, query_tokens: list) -> int:
 def exact_token_count(record: dict, query_tokens: list) -> int:
     """Number of query tokens that appear exactly in the record text or tags."""
     haystack = " ".join([record.get("text", ""), " ".join(record.get("tags", []))])
-    hay = set(tokens(haystack))
-    return sum(1 for t in query_tokens if t in hay)
+    return len(set(query_tokens) & set(tokens(haystack)))
 
 
 def _record_tokens(record: dict) -> list:
@@ -276,11 +317,10 @@ def hybrid_scores(*score_lists: list) -> list:
     fused = [0.0] * max((len(scores) for scores in score_lists), default=0)
     for scores in score_lists:
         ranked = sorted(
-            (i for i, score in enumerate(scores) if score > 0),
-            key=lambda i: (scores[i], i),
+            ((score, i) for i, score in enumerate(scores) if score > 0),
             reverse=True,
         )
-        for rank, i in enumerate(ranked, 1):
+        for rank, (_score, i) in enumerate(ranked, 1):
             fused[i] += 1.0 / (RRF_K + rank)
     return fused
 
@@ -470,10 +510,9 @@ def recall(
     fused = hybrid_scores(bm25, tfidf, embed_scores) if hybrid and query_tokens and plain else None
     scored = []
     for i, r in enumerate(records):
-        if str(r.get("id", "")).strip().lower() in outdated:
+        if outdated and str(r.get("id", "")).strip().lower() in outdated:
             continue
         score: float = 0.0
-        exact_count = 0
         if exact:
             score = int(phrase in r.get("text", "").casefold())
         elif regex:
@@ -485,12 +524,10 @@ def recall(
                 continue
             # RRF scores span roughly 0.016-0.033; scale recency to match.
             score = fused[i] + recency_bonus(r, now) / 100
-            exact_count = exact_token_count(r, query_tokens)
         elif embed and query.strip():
             if embed_scores[i] == 0:
                 continue
             score = embed_scores[i] + recency_bonus(r, now) / 10
-            exact_count = exact_token_count(r, query_tokens)
         elif semantic and query_tokens:
             # Cosine similarity is 0.0-1.0, so scale the recency bonus
             # down by the same factor BM25 scores roughly span; a note
@@ -498,7 +535,6 @@ def recall(
             if tfidf[i] == 0:
                 continue
             score = tfidf[i] + recency_bonus(r, now) / 10
-            exact_count = exact_token_count(r, query_tokens)
         elif query_tokens:
             # A record only matches on keyword hits (BM25 above zero);
             # the recency bonus ranks matches, it never turns a
@@ -506,20 +542,47 @@ def recall(
             if bm25[i] == 0:
                 continue
             score = bm25[i] + recency_bonus(r, now)
-            exact_count = exact_token_count(r, query_tokens)
         else:
             score = 0
-        scored.append((score, exact_count, i, r))
+        scored.append((score, i, r))
     # Keep only matches when there is a query; empty query lists newest.
     if query_tokens or exact or regex or (embed and query.strip()):
         scored = [s for s in scored if s[0] > 0]
     if sort == "recency":
-        scored.sort(key=lambda s: s[2], reverse=True)
+        scored.sort(key=lambda s: s[1], reverse=True)
     else:
-        # Exact matches rank above prefix matches at an equal score; the
-        # recency bonus still orders within each group.
-        scored.sort(key=lambda s: (s[0], s[1], s[2]), reverse=True)
-    return [r for _, _, _, r in scored[:limit]]
+        scored.sort(key=lambda s: (s[0], s[1]), reverse=True)
+        if plain and query_tokens:
+            # Exact matches rank above prefix matches at an equal
+            # score. Scores are floats with a recency bonus, so exact
+            # ties are rare; only tied groups pay for the exact-token
+            # count instead of every match tokenising its text again.
+            exact_counts_list = None
+            start = 0
+            while start < min(len(scored), limit):
+                end = start + 1
+                while end < len(scored) and scored[end][0] == scored[start][0]:
+                    end += 1
+                if end - start > 1:
+                    if index is not None and exact_counts_list is None:
+                        from . import index as index_mod
+
+                        exact_counts_list = index_mod.exact_counts(
+                            index, len(records), query_tokens
+                        )
+                    group = scored[start:end]
+                    group.sort(
+                        key=lambda s: (
+                            exact_counts_list[s[1]]
+                            if exact_counts_list is not None
+                            else exact_token_count(s[2], query_tokens),
+                            s[1],
+                        ),
+                        reverse=True,
+                    )
+                    scored[start:end] = group
+                start = end
+    return [r for _, _, r in scored[:limit]]
 
 
 def search_text(records: list, query: str, limit: int = 10) -> list:

@@ -43,6 +43,8 @@ def superseded_by_map(records: list) -> dict:
     """
     mapping = {}
     for record in records:
+        if not record.get("supersedes"):
+            continue
         for target in supersedes_ids(record):
             mapping[target] = record
     return mapping
