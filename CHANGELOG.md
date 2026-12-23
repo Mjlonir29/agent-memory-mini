@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Opt-in audit log for `serve`: set `AGENT_MEMORY_AUDIT_LOG` to a file path and every request appends one JSON line (time, method, path, status, role, client). Tokens, query strings and note text are never logged; off by default.
 - Opt-in rate limiting for `serve`: set `AGENT_MEMORY_RATE_LIMIT` to a requests-per-minute budget per client (IP plus token) and over-limit requests get 429 with `Retry-After`; `/health` is never limited and limiting is off by default.
 - Role-based bearer tokens for `serve`: `AGENT_MEMORY_TOKENS="reader:read,writer:write"` adds read-only and write tokens beside the existing single token, which keeps working unchanged as admin. A read token can call the GET endpoints but gets 403 on `POST /remember`; an unknown token still gets 401.
 - Optional SQLite backend: point `--store` at a `.db`, `.sqlite` or `.sqlite3` path for indexed, transactional storage on larger stores (standard library only). JSONL stays the default and unchanged; SQLite stores cannot be encrypted.

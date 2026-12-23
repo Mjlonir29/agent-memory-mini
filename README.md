@@ -523,6 +523,11 @@ requests per minute per client (IP plus token), then answers 429
 with a `Retry-After` header. `/health` is never limited, and with
 the variable unset nothing changes.
 
+Audit log is opt-in too: `AGENT_MEMORY_AUDIT_LOG=audit.jsonl`
+appends one JSON line per request (time, method, path, status,
+role, client). Tokens, query strings and note text are never
+logged, so the log is safe to keep for debugging.
+
 ## Self-hosted Docker
 
 Run the HTTP server in a container on your own machine or server -
