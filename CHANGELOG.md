@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Optional SQLite backend: point `--store` at a `.db`, `.sqlite` or `.sqlite3` path for indexed, transactional storage on larger stores (standard library only). JSONL stays the default and unchanged; SQLite stores cannot be encrypted.
 - Add `doctor --store-size` to show the selected store path and its size on disk.
 
 ### Changed
