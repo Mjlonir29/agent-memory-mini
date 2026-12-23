@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- `scan-secrets` command: flags notes whose text looks like a stored credential (AWS, GitHub, OpenAI-style, Slack, JWT, private key and generic `api_key = ...` shapes), printing note id and kind only, never the secret. Exit 0 when clean, 1 when findings exist, `--json` for scripts.
 - Backup checksums: `backup` (and `backup --out`) now writes a `<backup>.sha256` sidecar, and `backup --verify` and `restore` check it when present, so even a tamper that keeps every line valid JSON is caught. Older backups without a sidecar verify exactly as before, and pruning/cleaning backups removes their sidecars too.
 - Optional AES-256-GCM store encryption: `pip install "agent-memory-mini[encryption]"` plus `AGENT_MEMORY_ENCRYPTION=aesgcm` switches new writes to the v2 envelope (same PBKDF2-HMAC-SHA256 600,000-iteration key derivation); decryption reads v1 and v2 either way and the dependency-free v1 envelope stays the default. Decrypt also refuses absurd PBKDF2 iteration counts from a tampered envelope instead of burning CPU on them.
 - Opt-in audit log for `serve`: set `AGENT_MEMORY_AUDIT_LOG` to a file path and every request appends one JSON line (time, method, path, status, role, client). Tokens, query strings and note text are never logged; off by default.
