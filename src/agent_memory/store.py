@@ -29,6 +29,7 @@ import os
 import re
 import secrets
 import shutil
+import sqlite3
 import stat
 import tempfile
 import time
@@ -43,9 +44,51 @@ class EncryptedStoreError(ValueError):
     """The store is encrypted and no passphrase was provided."""
 
 
+SQLITE_SUFFIXES = {".db", ".sqlite", ".sqlite3"}
+
+
+def is_sqlite(store_path: Path) -> bool:
+    """True when the store path selects the optional SQLite backend.
+
+    JSONL stays the default: only a .db, .sqlite or .sqlite3 store path
+    uses SQLite (standard library, no new dependency), for larger stores
+    where indexed lookups and transactional writes help.
+    """
+    return store_path.suffix.lower() in SQLITE_SUFFIXES
+
+
+def _sqlite_connect(store_path: Path) -> sqlite3.Connection:
+    store_path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(store_path)
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS notes "
+        "(seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT, data TEXT NOT NULL)"
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS notes_id ON notes(id)")
+    return conn
+
+
+def _sqlite_load(store_path: Path) -> list:
+    if not store_path.exists():
+        return []
+    with _sqlite_connect(store_path) as conn:
+        rows = conn.execute("SELECT data FROM notes ORDER BY seq").fetchall()
+    return [json.loads(row[0]) for row in rows]
+
+
+def _sqlite_write_all(store_path: Path, records: list) -> None:
+    with _sqlite_connect(store_path) as conn, conn:
+        conn.execute("DELETE FROM notes")
+        conn.executemany(
+            "INSERT INTO notes (id, data) VALUES (?, ?)",
+            [(str(r.get("id", "")), json.dumps(r, ensure_ascii=False)) for r in records],
+        )
+
+
 def is_encrypted(store_path: Path) -> bool:
     """True when the store file holds an encryption envelope."""
-    if not store_path.exists():
+    if is_sqlite(store_path) or not store_path.exists():
         return False
     return crypto_mod.is_encrypted_text(store_path.read_text(encoding="utf-8"))
 
@@ -99,6 +142,12 @@ def load_all(store_path: Path, passphrase: str | None = None) -> list:
     before normalization (mixed case, surrounding spaces, duplicates)
     come back in the same canonical form as new notes.
     """
+    if is_sqlite(store_path):
+        records = _sqlite_load(store_path)
+        for record in records:
+            if isinstance(record.get("tags"), list):
+                record["tags"] = normalize_tags(record["tags"])
+        return records
     text = _read_text(store_path)
     if crypto_mod.is_encrypted_text(text):
         if passphrase is None:
@@ -163,6 +212,12 @@ def initialize(store_path: Path, passphrase: str | None = None) -> None:
     a file that already holds notes is left alone.
     """
     store_path.parent.mkdir(parents=True, exist_ok=True)
+    if is_sqlite(store_path):
+        if passphrase is not None:
+            raise ValueError("SQLite stores cannot be encrypted; use a JSONL store")
+        with _sqlite_connect(store_path):
+            pass
+        return
     if not store_path.exists():
         if passphrase is None:
             store_path.touch(exist_ok=True)
@@ -248,6 +303,21 @@ def append(
         record.update(extra)
     store_path.parent.mkdir(parents=True, exist_ok=True)
     with locking_mod.acquire(store_path):
+        if is_sqlite(store_path):
+            if passphrase is not None:
+                raise ValueError("SQLite stores cannot be encrypted; use a JSONL store")
+            if superseded:
+                records = load_all(store_path)
+                records.append(record)
+                _stamp_superseded(records, superseded, record)
+                _sqlite_write_all(store_path, records)
+            else:
+                with _sqlite_connect(store_path) as conn, conn:
+                    conn.execute(
+                        "INSERT INTO notes (id, data) VALUES (?, ?)",
+                        (record["id"], json.dumps(record, ensure_ascii=False)),
+                    )
+            return record
         if is_encrypted(store_path):
             if passphrase is None:
                 raise EncryptedStoreError("store is encrypted; a passphrase is required")
@@ -502,6 +572,11 @@ def _write_all(store_path: Path, records: list, passphrase: str | None = None) -
 
     Callers must already hold the lock (see write_all, append, delete).
     """
+    if is_sqlite(store_path):
+        if passphrase is not None:
+            raise ValueError("SQLite stores cannot be encrypted; use a JSONL store")
+        _sqlite_write_all(store_path, records)
+        return
     if is_encrypted(store_path):
         if passphrase is None:
             raise EncryptedStoreError("store is encrypted; a passphrase is required")
@@ -695,6 +770,9 @@ def doctor_report(
     """
     if not store_path.exists():
         return 0, 0, [], []
+    if is_sqlite(store_path):
+        records = _sqlite_load(store_path)
+        return _validate_text(_dump_jsonl(records), now=now)
     return _validate_text(store_path.read_text(encoding="utf-8"), now=now)
 
 
