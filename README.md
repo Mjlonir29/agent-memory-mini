@@ -518,6 +518,11 @@ token, exactly as before. Add weaker tokens with
 gets 401. Give dashboards and read-only tools a `read` token instead
 of the admin one.
 
+Rate limiting is opt-in: `AGENT_MEMORY_RATE_LIMIT=120` allows 120
+requests per minute per client (IP plus token), then answers 429
+with a `Retry-After` header. `/health` is never limited, and with
+the variable unset nothing changes.
+
 ## Self-hosted Docker
 
 Run the HTTP server in a container on your own machine or server -
