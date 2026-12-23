@@ -8,6 +8,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Zero-friction setup: `agent-memory init --setup` detects installed MCP clients (Claude Code, Cursor, VS Code, Codex) by config file, config directory or binary on PATH and adds the agent-memory MCP server to each config, preserving existing settings, backing up every changed file to `<name>.bak`, skipping configs that do not parse, and doing nothing on a second run. `--dry-run` prints the plan and writes nothing; `--clients claude,cursor` configures named clients even when not detected. Plain `init` is unchanged.
+
 - Security scanning in CI: a `security.yml` workflow runs pip-audit over the optional extras and dev tools plus CodeQL for Python (on dependency changes, weekly, and on demand), and Dependabot now watches pip and GitHub Actions weekly.
 - `scan-secrets` command: flags notes whose text looks like a stored credential (AWS, GitHub, OpenAI-style, Slack, JWT, private key and generic `api_key = ...` shapes), printing note id and kind only, never the secret. Exit 0 when clean, 1 when findings exist, `--json` for scripts.
 - Backup checksums: `backup` (and `backup --out`) now writes a `<backup>.sha256` sidecar, and `backup --verify` and `restore` check it when present, so even a tamper that keeps every line valid JSON is caught. Older backups without a sidecar verify exactly as before, and pruning/cleaning backups removes their sidecars too.

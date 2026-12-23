@@ -603,6 +603,19 @@ claude mcp add agent-memory -- agent-memory mcp
 }
 ```
 
+Or skip the hand-editing: one command detects the MCP clients you
+have installed (Claude Code, Cursor, VS Code, Codex) and adds
+agent-memory to each config, backing up any file it changes and
+leaving unparseable configs untouched:
+
+```bash
+agent-memory init --setup            # detect and configure
+agent-memory init --setup --dry-run  # print the plan, write nothing
+agent-memory init --setup --clients claude,cursor  # force these
+```
+
+Created by Umesh Tharuka Malaviarachchi at Xylos Labs.
+
 ## Claude Code hooks
 
 Load memory automatically at the start of every Claude Code session, and print a handoff brief when it ends, without the agent having to remember to recall or export. Print the hooks config snippet and paste it into `.claude/settings.json` in your project (or `~/.claude/settings.json` for every project), merging it with any hooks already there:
