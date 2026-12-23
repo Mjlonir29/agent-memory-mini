@@ -161,3 +161,134 @@ def test_cli_unknown_client_rejected(tmp_path):
     result = _run(tmp_path, "init", "--setup", "--clients", "emacs")
     assert result.returncode == 2
     assert "unknown client" in result.stderr
+
+
+def test_unknown_client_has_no_targets_or_markers(tmp_path):
+    assert setup_mod._config_targets("emacs", tmp_path, tmp_path) == []
+    assert setup_mod._detect_markers("emacs", tmp_path, tmp_path) == []
+
+
+def test_backup_numbers_when_taken(tmp_path):
+    config = tmp_path / "mcp.json"
+    config.write_text("{}")
+    (tmp_path / "mcp.json.bak").write_text("old")
+    (tmp_path / "mcp.json.bak.1").write_text("older")
+    backup = setup_mod._backup(config)
+    assert backup.name == "mcp.json.bak.2"
+    assert backup.read_text() == "{}"
+
+
+def test_atomic_write_failure_cleans_temp(tmp_path, monkeypatch):
+    target = tmp_path / "sub" / "mcp.json"
+
+    def fail_replace(_src, _dst):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(setup_mod.os, "replace", fail_replace)
+    try:
+        setup_mod._atomic_write(target, "{}")
+    except OSError as exc:
+        assert "disk full" in str(exc)
+    else:
+        raise AssertionError("expected OSError")
+    assert list((tmp_path / "sub").iterdir()) == []
+
+
+def test_json_config_wrong_shapes_are_skipped(tmp_path):
+    home = tmp_path / "home"
+    project = tmp_path / "project"
+    home.mkdir()
+    (project / ".vscode").mkdir(parents=True)
+    config = project / ".vscode" / "mcp.json"
+    config.write_text("[1, 2]")
+    plan = setup_mod.plan_setup(home, project, clients=["vscode"])
+    assert plan[0]["action"] == "skip"
+    assert "not a JSON object" in plan[0]["reason"]
+    config.write_text(json.dumps({"servers": ["nope"]}))
+    plan = setup_mod.plan_setup(home, project, clients=["vscode"])
+    assert plan[0]["action"] == "skip"
+    assert '"servers" is not an object' in plan[0]["reason"]
+    assert json.loads(config.read_text()) == {"servers": ["nope"]}
+
+
+def test_json_existing_entry_is_updated(tmp_path):
+    home = tmp_path / "home"
+    project = tmp_path / "project"
+    home.mkdir()
+    project.mkdir()
+    (project / ".mcp.json").write_text(
+        json.dumps({"mcpServers": {"agent-memory": {"command": "old", "args": []}}})
+    )
+    results = setup_mod.apply_plan(
+        setup_mod.plan_setup(home, project, store="/tmp/m.jsonl", clients=["claude"])
+    )
+    assert results[0]["action"] == "update"
+    data = json.loads((project / ".mcp.json").read_text())
+    assert data["mcpServers"]["agent-memory"]["args"] == ["--store", "/tmp/m.jsonl", "mcp"]
+
+
+def test_codex_existing_toml_appended_with_backup(tmp_path):
+    home = tmp_path / "home"
+    project = tmp_path / "project"
+    (home / ".codex").mkdir(parents=True)
+    project.mkdir()
+    config = home / ".codex" / "config.toml"
+    config.write_text('model = "gpt-5"\n')
+    results = setup_mod.apply_plan(setup_mod.plan_setup(home, project, clients=["codex"]))
+    assert results[0]["action"] == "update"
+    assert Path(results[0]["backup"]).read_text() == 'model = "gpt-5"\n'
+    text = config.read_text()
+    assert 'model = "gpt-5"' in text
+    assert "[mcp_servers.agent-memory]" in text
+    again = setup_mod.plan_setup(home, project, clients=["codex"])
+    assert again[0]["action"] == "unchanged"
+
+
+def test_codex_unparseable_toml_skipped(tmp_path):
+    home = tmp_path / "home"
+    project = tmp_path / "project"
+    (home / ".codex").mkdir(parents=True)
+    project.mkdir()
+    config = home / ".codex" / "config.toml"
+    config.write_text("model = [unclosed\n")
+    plan = setup_mod.plan_setup(home, project, clients=["codex"])
+    assert plan[0]["action"] == "skip"
+    assert "cannot parse" in plan[0]["reason"]
+    assert config.read_text() == "model = [unclosed\n"
+
+
+def test_codex_unreadable_config_skipped(tmp_path):
+    home = tmp_path / "home"
+    project = tmp_path / "project"
+    (home / ".codex").mkdir(parents=True)
+    project.mkdir()
+    config = home / ".codex" / "config.toml"
+    config.write_bytes(b"\xff\xfe\x00bad")
+    plan = setup_mod.plan_setup(home, project, clients=["codex"])
+    assert plan[0]["action"] == "skip"
+    assert "cannot read" in plan[0]["reason"]
+
+
+def test_render_results_all_actions(tmp_path):
+    path = tmp_path / "mcp.json"
+    results = [
+        {"display": "Claude Code", "action": "not-detected", "path": None},
+        {"display": "Cursor", "action": "unchanged", "path": path},
+        {"display": "VS Code", "action": "skip", "path": path, "reason": "bad json"},
+        {"display": "Codex", "action": "create", "path": path},
+        {
+            "display": "Claude Code",
+            "action": "update",
+            "path": path,
+            "backup": path.with_name("mcp.json.bak"),
+        },
+    ]
+    text = setup_mod.render_results(results)
+    assert "not detected, skipped" in text
+    assert "already configured" in text
+    assert "skipped" in text and "bad json" in text
+    assert "created" in text
+    assert "updated" in text and "backup:" in text
+    dry = setup_mod.render_results(results[3:], dry_run=True)
+    assert "would create" in dry
+    assert "would update" in dry
