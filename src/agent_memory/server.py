@@ -16,6 +16,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 from .api import Memory
+from .audit import AUDIT_LOG_ENV, AuditLog
 from .auth import TOKENS_ENV, TokenAuth, parse_tokens
 from .ratelimit import RATE_LIMIT_ENV, RateLimiter, parse_rate_limit
 
@@ -38,9 +39,15 @@ def make_handler(
     token: str,
     tokens: dict[str, str] | None = None,
     rate_limit: int | None = None,
+    audit_log=None,
 ):
     auth = TokenAuth(token, tokens)
     limiter = RateLimiter(rate_limit) if rate_limit else None
+    audit = (
+        audit_log
+        if isinstance(audit_log, AuditLog)
+        else (AuditLog(audit_log) if audit_log else None)
+    )
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):  # keep stdout clean
@@ -55,6 +62,16 @@ def make_handler(
                 self.send_header(name, str(value))
             self.end_headers()
             self.wfile.write(body)
+            if audit is not None:
+                path = urlparse(self.path).path
+                if path != "/health":
+                    audit.record(
+                        self.command,
+                        path,
+                        status,
+                        getattr(self, "_audit_role", None),
+                        self.client_address[0],
+                    )
 
         def _rate_limited(self) -> bool:
             """Send 429 and return True when this client is over the limit."""
@@ -77,6 +94,7 @@ def make_handler(
             """Return the caller role, or send 401/403 and return None."""
             header = self.headers.get("Authorization", "")
             role = auth.role_for(header)
+            self._audit_role = role
             if role is None:
                 self._send(401, {"error": "unauthorized"})
                 return None
@@ -150,6 +168,7 @@ def serve(
     token: str | None = None,
     tokens: dict[str, str] | None = None,
     rate_limit: int | None = None,
+    audit_log=None,
 ) -> int:
     if not token:
         token = secrets.token_urlsafe(24)
@@ -164,6 +183,8 @@ def serve(
         tokens = parse_tokens(os.environ.get(TOKENS_ENV))
     if rate_limit is None:
         rate_limit = parse_rate_limit(os.environ.get(RATE_LIMIT_ENV))
+    if audit_log is None:
+        audit_log = os.environ.get(AUDIT_LOG_ENV) or None
     memory = Memory(store)
     httpd = ThreadingHTTPServer(
         (host, port), make_handler(memory, token, tokens, rate_limit=rate_limit)
