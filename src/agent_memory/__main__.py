@@ -2409,6 +2409,8 @@ def cmd_backup(args) -> int:
         for path in pruned:
             with contextlib.suppress(FileNotFoundError):
                 path.unlink()
+            with contextlib.suppress(FileNotFoundError):
+                store_mod.checksum_path(path).unlink()
         if pruned:
             print(f"Pruned {len(pruned)} old backup{'s' if len(pruned) != 1 else ''}:")
             for path in pruned:
@@ -2461,6 +2463,8 @@ def _clean_backups(store_path: Path, days: int, confirm: bool) -> int:
                 continue
             if confirm:
                 path.unlink()
+                with contextlib.suppress(FileNotFoundError):
+                    store_mod.checksum_path(path).unlink()
         except FileNotFoundError:
             continue
         count += 1

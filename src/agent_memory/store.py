@@ -24,6 +24,7 @@ before anything is written, so the file is never corrupted by a bad
 unlock attempt.
 """
 
+import hashlib
 import json
 import os
 import re
@@ -774,6 +775,37 @@ def change_passphrase(store_path: Path, current_passphrase: str, new_passphrase:
         _write_encrypted(store_path, records, new_passphrase)
 
 
+def checksum_path(backup_path: Path) -> Path:
+    """Sidecar file holding a backup's SHA-256 checksum."""
+    return backup_path.with_name(backup_path.name + ".sha256")
+
+
+def _write_checksum(backup_path: Path) -> None:
+    digest = hashlib.sha256(backup_path.read_bytes()).hexdigest()
+    checksum_path(backup_path).write_text(f"{digest}  {backup_path.name}\n", encoding="utf-8")
+
+
+def _check_checksum(backup_path: Path, contents: bytes) -> None:
+    """Verify the .sha256 sidecar when one exists.
+
+    Backups made before checksums existed have no sidecar and verify
+    exactly as before. When a sidecar is present, any change to the
+    backup bytes - even one that keeps every line valid JSON - is
+    reported as corruption.
+    """
+    sidecar = checksum_path(backup_path)
+    if not sidecar.is_file():
+        return
+    recorded = sidecar.read_text(encoding="utf-8").split()
+    expected = recorded[0].lower() if recorded else ""
+    actual = hashlib.sha256(contents).hexdigest()
+    if not secrets.compare_digest(expected, actual):
+        raise ValueError(
+            f"backup file is corrupt: {backup_path} does not match its "
+            f"SHA-256 checksum in {sidecar.name}"
+        )
+
+
 def backup(store_path: Path, now: datetime | None = None) -> Path:
     """Copy *store_path* to a UTC timestamped backup in the same directory.
 
@@ -792,6 +824,7 @@ def backup(store_path: Path, now: datetime | None = None) -> Path:
         dest = store_path.parent / f"backup-{stamp}-{suffix}.jsonl"
         suffix += 1
     shutil.copy2(store_path, dest)
+    _write_checksum(dest)
     return dest
 
 
@@ -817,6 +850,7 @@ def backup_to(store_path: Path, destination: Path, *, force: bool = False) -> Pa
             except OSError:
                 destination.unlink()
                 raise
+    _write_checksum(destination)
     return destination
 
 
@@ -946,6 +980,7 @@ def _read_backup(backup_path: Path, passphrase: str | None) -> tuple[bytes, int,
     if not backup_path.is_file():
         raise FileNotFoundError(backup_path)
     contents = backup_path.read_bytes()
+    _check_checksum(backup_path, contents)
     try:
         text = contents.decode("utf-8")
     except UnicodeDecodeError as exc:
