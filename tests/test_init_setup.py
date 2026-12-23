@@ -292,3 +292,240 @@ def test_render_results_all_actions(tmp_path):
     dry = setup_mod.render_results(results[3:], dry_run=True)
     assert "would create" in dry
     assert "would update" in dry
+
+
+def _hide_toml_parsers(monkeypatch):
+    """Simulate Python 3.10 with no tomllib and no tomli installed."""
+    monkeypatch.setitem(sys.modules, "tomllib", None)
+    monkeypatch.setitem(sys.modules, "tomli", None)
+
+
+def test_codex_unparseable_toml_skipped_without_tomllib(tmp_path, monkeypatch):
+    _hide_toml_parsers(monkeypatch)
+    home = tmp_path / "home"
+    project = tmp_path / "project"
+    (home / ".codex").mkdir(parents=True)
+    project.mkdir()
+    config = home / ".codex" / "config.toml"
+    for broken in (
+        "model = [unclosed\n",
+        "model = 'unterminated\n",
+        "this is not toml\n",
+        "model =\n",
+        "= value\n",
+        "model = not-a-value\n",
+        "[table]\nkey = 1\n[table]\nkey = 2\n",
+        "key = 1\nkey = 2\n",
+        "key = [1]]\n",
+        "[bad header!]\nkey = 1\n",
+        "[[bad header!]]\nkey = 1\n",
+        'key = """unterminated\n',
+    ):
+        config.write_text(broken)
+        plan = setup_mod.plan_setup(home, project, clients=["codex"])
+        assert plan[0]["action"] == "skip", broken
+        assert "cannot parse" in plan[0]["reason"]
+        assert config.read_text() == broken
+
+
+def test_codex_valid_toml_updated_without_tomllib(tmp_path, monkeypatch):
+    _hide_toml_parsers(monkeypatch)
+    home = tmp_path / "home"
+    project = tmp_path / "project"
+    (home / ".codex").mkdir(parents=True)
+    project.mkdir()
+    config = home / ".codex" / "config.toml"
+    config.write_text(
+        "# a comment with [brackets] and a # hash\n"
+        'model = "gpt-5 # not a comment"\n'
+        "temperature = 0.5\n"
+        "enabled = true\n"
+        "retries = 3\n"
+        "when = 2026-12-23T10:00:00Z\n"
+        'paths = [\n  "a",\n  "b",\n]\n'
+        'note = """multi\nline"""\n'
+        "[mcp_servers.other]\n"
+        'command = "other"\n'
+        "args = []\n"
+        "[[profiles]]\n"
+        'name = "one"\n'
+        "[[profiles]]\n"
+        'name = "two"\n'
+    )
+    results = setup_mod.apply_plan(setup_mod.plan_setup(home, project, clients=["codex"]))
+    assert results[0]["action"] == "update"
+    text = config.read_text()
+    assert 'model = "gpt-5 # not a comment"' in text
+    assert "[mcp_servers.agent-memory]" in text
+    again = setup_mod.plan_setup(home, project, clients=["codex"])
+    assert again[0]["action"] == "unchanged"
+
+
+def test_tomli_used_when_tomllib_missing(monkeypatch):
+    monkeypatch.setitem(sys.modules, "tomllib", None)
+    seen = []
+
+    class FakeTomli:
+        @staticmethod
+        def loads(text):
+            seen.append(text)
+            if "broken" in text:
+                raise ValueError("bad toml")
+
+    monkeypatch.setitem(sys.modules, "tomli", FakeTomli)
+    setup_mod._parse_toml('model = "x"\n')
+    assert seen == ['model = "x"\n']
+    try:
+        setup_mod._parse_toml("broken = [\n")
+    except ValueError as exc:
+        assert "bad toml" in str(exc)
+    else:
+        raise AssertionError("expected ValueError")
+
+
+def _main(tmp_path, monkeypatch, *argv, stdin=""):
+    from agent_memory.__main__ import main
+
+    monkeypatch.delenv("AGENT_MEMORY_STORE", raising=False)
+    monkeypatch.delenv("AGENT_MEMORY_CONFIG", raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.chdir(tmp_path)
+    if stdin:
+        import io
+
+        monkeypatch.setattr(sys, "stdin", io.StringIO(stdin))
+    return main(["--store", str(tmp_path / "memory.jsonl"), *argv])
+
+
+def test_cli_init_setup_and_hooks_in_process(tmp_path, monkeypatch, capsys):
+    home = tmp_path / "home"
+    project = tmp_path / "project"
+    home.mkdir()
+    project.mkdir()
+    code = _main(
+        tmp_path,
+        monkeypatch,
+        "init",
+        "--setup",
+        "--hooks",
+        "--stop",
+        "--clients",
+        "cursor,codex",
+        "--home",
+        str(home),
+        "--project",
+        str(project),
+    )
+    assert code == 0
+    out = capsys.readouterr().out
+    assert "MCP client setup" in out and "Auto-capture hooks" in out
+    assert (project / ".cursor" / "mcp.json").exists()
+    assert (home / ".codex" / "config.toml").exists()
+    assert (project / ".claude" / "settings.json").exists()
+    # Dry run variants and validation errors.
+    assert _main(tmp_path, monkeypatch, "init", "--dry-run") == 2
+    assert _main(tmp_path, monkeypatch, "init", "--setup", "--force") == 2
+    assert _main(tmp_path, monkeypatch, "init", "--remote", "x") == 2
+    dry = _main(
+        tmp_path,
+        monkeypatch,
+        "init",
+        "--setup",
+        "--hooks",
+        "--dry-run",
+        "--clients",
+        "claude",
+        "--home",
+        str(home),
+        "--project",
+        str(project),
+    )
+    assert dry == 0
+    assert "dry run" in capsys.readouterr().out
+
+
+def test_cli_hooks_commands_in_process(tmp_path, monkeypatch, capsys):
+    (tmp_path / "home").mkdir()
+    assert _main(tmp_path, monkeypatch, "remember", "I live in Colombo", "--session", "s") == 0
+    capsys.readouterr()
+    assert _main(tmp_path, monkeypatch, "hooks", "session-start", "--session", "s") == 0
+    assert "Colombo" in capsys.readouterr().out
+    assert _main(tmp_path, monkeypatch, "hooks", "session-start", "--session", "s", "--json") == 0
+    assert "Colombo" in capsys.readouterr().out
+    assert _main(tmp_path, monkeypatch, "hooks", "session-start", "--limit", "0") == 2
+    assert _main(tmp_path, monkeypatch, "hooks", "session-end", "--session", "s") == 0
+    capsys.readouterr()
+    assert _main(tmp_path, monkeypatch, "hooks", "session-end", "--days", "0") == 2
+    for extra in ([], ["--auto-capture", "--stop"], ["--cursor"]):
+        assert _main(tmp_path, monkeypatch, "hooks", "install", *extra) == 0
+        json.loads(capsys.readouterr().out)
+    assert _main(tmp_path, monkeypatch, "hooks", "install", "--session", " ") == 2
+
+
+def test_cli_hooks_capture_in_process(tmp_path, monkeypatch, capsys):
+    (tmp_path / "home").mkdir()
+    payload = json.dumps({"text": "I prefer dark mode and I live in Colombo."})
+    assert _main(tmp_path, monkeypatch, "hooks", "capture", stdin=payload) == 0
+    assert "captured" in capsys.readouterr().out
+    assert _main(tmp_path, monkeypatch, "hooks", "capture", stdin=payload) == 0
+    assert "captured 0" in capsys.readouterr().out
+    assert _main(tmp_path, monkeypatch, "hooks", "capture", "--dry-run", stdin="") == 0
+    assert "nothing to capture" in capsys.readouterr().out
+    # capture-commit outside a git repo exits zero with a clear line.
+    assert _main(tmp_path, monkeypatch, "hooks", "capture-commit") == 0
+    assert "no git commit" in capsys.readouterr().out
+
+
+def test_cli_capture_commit_in_process(tmp_path, monkeypatch, capsys):
+    (tmp_path / "home").mkdir()
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    env = dict(
+        os.environ,
+        GIT_AUTHOR_NAME="t",
+        GIT_AUTHOR_EMAIL="t@t",
+        GIT_COMMITTER_NAME="t",
+        GIT_COMMITTER_EMAIL="t@t",
+    )
+    subprocess.run(["git", "init", "-q"], cwd=repo, env=env, check=True)
+    (repo / "a.txt").write_text("hi")
+    subprocess.run(["git", "add", "."], cwd=repo, env=env, check=True)
+    subprocess.run(
+        ["git", "commit", "-qm", "Add thing", "-m", "Body line"], cwd=repo, env=env, check=True
+    )
+    monkeypatch.chdir(repo)
+    from agent_memory.__main__ import main
+
+    argv = ["--store", str(tmp_path / "memory.jsonl"), "hooks", "capture-commit"]
+    assert main([*argv, "--dry-run"]) == 0
+    assert "would capture commit" in capsys.readouterr().out
+    assert main(argv) == 0
+    assert "captured commit" in capsys.readouterr().out
+    assert main(argv) == 0
+    assert "already captured" in capsys.readouterr().out
+    notes = [
+        json.loads(line)
+        for line in (tmp_path / "memory.jsonl").read_text().splitlines()
+        if line.strip()
+    ]
+    assert len(notes) == 1 and "Body line" in notes[0]["text"]
+
+
+def test_api_store_resolution_from_config(tmp_path, monkeypatch):
+    from agent_memory import api as api_mod
+
+    monkeypatch.delenv("AGENT_MEMORY_STORE", raising=False)
+    config = tmp_path / "config.json"
+    monkeypatch.setenv("AGENT_MEMORY_CONFIG", str(config))
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(api_mod.workspaces_mod, "current_store", lambda _path: None)
+    assert api_mod.resolve_store_path() == api_mod.DEFAULT_STORE
+    config.write_text("{broken")
+    assert api_mod.resolve_store_path() == api_mod.DEFAULT_STORE
+    config.write_text(json.dumps({"store": "  "}))
+    assert api_mod.resolve_store_path() == api_mod.DEFAULT_STORE
+    config.write_text(json.dumps({"store": str(tmp_path / "cfg.jsonl")}))
+    assert api_mod.resolve_store_path() == tmp_path / "cfg.jsonl"
+    monkeypatch.setenv("AGENT_MEMORY_STORE", str(tmp_path / "env.jsonl"))
+    assert api_mod.resolve_store_path() == tmp_path / "env.jsonl"
+    assert api_mod.resolve_store_path(tmp_path / "explicit.jsonl") == tmp_path / "explicit.jsonl"
