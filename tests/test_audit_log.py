@@ -1,5 +1,6 @@
 import json
 import threading
+import time
 import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer
@@ -52,13 +53,28 @@ def test_server_audits_without_secrets(served):
     assert call(base, "/remember", "admin-token", {"text": "secret note text"}) == 201
     assert call(base, "/remember", "reader", {"text": "nope"}) == 403
     assert call(base, "/count", "wrong") == 401
+    # The server writes the response body before recording the audit
+    # entry, so the client can return before the last line lands in
+    # the file (and threaded handlers can record out of order).
+    # Wait for all three entries instead of reading immediately.
+    deadline = time.monotonic() + 5
+    entries = []
+    while time.monotonic() < deadline:
+        if audit_path.exists():
+            entries = [
+                json.loads(line) for line in audit_path.read_text().splitlines() if line.strip()
+            ]
+            if len(entries) >= 3:
+                break
+        time.sleep(0.02)
     raw = audit_path.read_text()
-    entries = [json.loads(line) for line in raw.splitlines()]
-    assert [(e["method"], e["status"], e["role"]) for e in entries] == [
-        ("POST", 201, "admin"),
-        ("POST", 403, "read"),
-        ("GET", 401, None),
-    ]
+    assert sorted([(e["method"], e["status"], e["role"] or "") for e in entries]) == sorted(
+        [
+            ("POST", 201, "admin"),
+            ("POST", 403, "read"),
+            ("GET", 401, ""),
+        ]
+    )
     assert "secret note text" not in raw
     assert "admin-token" not in raw
     assert "reader" not in raw.replace('"role": "read"', "")
