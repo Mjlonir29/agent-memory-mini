@@ -655,6 +655,19 @@ The repo lives in the store's directory (`.agent-memory/` for the default store)
 ## How it works
 
 **Store.** Default `.agent-memory/memory.jsonl` in the current directory. Override with `--store PATH`, `AGENT_MEMORY_STORE`, a workspace, or the config file (see below). Each record has `id`, `timestamp`, `session`, `text`, `tags`. See [STORE.md](STORE.md) for the full file format. `init --force` without `--yes` only previews how many notes would be cleared; add `--yes` to clear them. Plain `init` never deletes notes. With `init --git`, the store is git-backed: the repo lives in the store directory, every write commits, and `sync` pulls and pushes it (see Git-backed sync).
+
+## Scaling
+
+JSONL is the default and stays dependency-free. For larger or shared stores, opt in per need:
+
+- **SQLite** (single machine, larger stores): point `--store` at a `.db`, `.sqlite` or `.sqlite3` path. Standard library only, transactional writes.
+- **Postgres** (several machines sharing one memory): `pip install "agent-memory-mini[postgres]"`, then set `AGENT_MEMORY_POSTGRES_URL=postgresql://user:pass@host:5432/agent_memory`. Notes live in a `notes` table as JSONB; an explicit SQLite `--store` path still wins over the environment. Back up with `pg_dump`.
+- **Vector index** (very large embedding stores): `AGENT_MEMORY_VECTOR_INDEX=1` switches embedding scoring to an approximate locality-sensitive-hashing index with exact reranking of the top candidates. Off by default; exact cosine is the default.
+- **Recall cache** (repeated identical queries): `Memory(cache=True)` keeps a bounded LRU cache with a TTL, keyed by the store contents and the full query shape.
+- **Write queue** (high-volume writers): `memory.remember_queued(text)` spools notes to a durable file beside the store and `memory.flush_queue()` writes the batch in one store operation; the spool survives a restart.
+
+Created by Umesh Tharuka Malaviarachchi at Xylos Labs.
+
 ## Workspaces
 
 One store per project, without passing `--store` every time:

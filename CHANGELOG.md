@@ -9,6 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Added
 
 - Optional SQLite backend: point `--store` at a `.db`, `.sqlite` or `.sqlite3` path for indexed, transactional storage on larger stores (standard library only). JSONL stays the default and unchanged; SQLite stores cannot be encrypted.
+- Scale options, all opt-in with defaults unchanged: optional Postgres backend (`pip install "agent-memory-mini[postgres]"` plus `AGENT_MEMORY_POSTGRES_URL`, notes as JSONB rows for shared multi-machine memory, explicit SQLite paths still win, back up with `pg_dump`); approximate LSH vector index for very large embedding stores (`AGENT_MEMORY_VECTOR_INDEX=1`, exact cosine stays the default); bounded LRU recall cache with TTL (`Memory(cache=True)`); durable write queue (`Memory.remember_queued` / `flush_queue`, spool file survives restarts, batch write in one store operation).
 - Add `doctor --store-size` to show the selected store path and its size on disk.
 
 ### Changed
