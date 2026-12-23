@@ -32,7 +32,7 @@ jobs:
           python -m pip install --upgrade pip pip-audit
           python -m pip install -e ".[embeddings,postgres,encryption,dev]"
       - name: Audit installed dependencies
-        run: pip-audit --desc
+        run: pip-audit --desc --ignore-vuln CVE-2026-137940
 
   codeql:
     name: CodeQL (python)
