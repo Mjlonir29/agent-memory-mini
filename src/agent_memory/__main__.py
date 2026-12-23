@@ -79,6 +79,7 @@ from . import mcp as mcp_mod
 from . import resolve as resolve_mod
 from . import retention as retention_mod
 from . import search as search_mod
+from . import secrets_scan as secrets_scan_mod
 from . import server as server_mod
 from . import store as store_mod
 from . import summary as summary_mod
@@ -2655,6 +2656,40 @@ def cmd_doctor(args) -> int:
     return 2 if errors else 0
 
 
+def cmd_scan_secrets(args) -> int:
+    """Flag notes that look like stored credentials.
+
+    Prints note id and secret kind only, never the secret itself.
+    Exit 0 when clean, 1 when findings exist (script friendly),
+    2 when the store cannot be read.
+    """
+    store_path = _store_path(args)
+    try:
+        passphrase = _passphrase_for(store_path) if store_path.is_file() else None
+        records = store_mod.load_all(store_path, passphrase=passphrase)
+    except (OSError, ValueError) as exc:
+        print(f"error: cannot read {store_path}: {exc}", file=sys.stderr)
+        return 2
+    findings = secrets_scan_mod.scan_records(records)
+    if getattr(args, "json", False):
+        print(
+            json.dumps(
+                [{"note_id": f.note_id, "kind": f.kind} for f in findings],
+                indent=2,
+            )
+        )
+    elif findings:
+        for finding in findings:
+            print(f"{finding.note_id}: possible {finding.kind} in note text")
+        print(
+            f"{len(findings)} possible secret(s) found. Forget those notes "
+            "and rotate the credentials."
+        )
+    else:
+        print(f"No secrets found in {len(records)} notes.")
+    return 1 if findings else 0
+
+
 def _writable_config_path() -> Path:
     """Config file path to update on `config set`."""
     paths = config_file_paths()
@@ -3691,6 +3726,13 @@ def build_parser() -> argparse.ArgumentParser:
         "--store-size", action="store_true", help="Report the size of the store file."
     )
     p.set_defaults(func=cmd_doctor)
+
+    p = sub.add_parser(
+        "scan-secrets",
+        help="Flag notes that look like stored credentials (ids only, never the secret).",
+    )
+    p.add_argument("--json", action="store_true", help="Print findings as JSON.")
+    p.set_defaults(func=cmd_scan_secrets)
 
     p = sub.add_parser("completion", help="Print a shell completion script.")
     p.add_argument("shell", help=f"Target shell ({', '.join(SUPPORTED_SHELLS)}).")
