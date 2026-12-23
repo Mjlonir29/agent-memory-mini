@@ -906,15 +906,20 @@ Code: MIT (see [LICENSE](LICENSE)).
 LoCoMo retrieval benchmark (1,536 questions, categories 1-4, one memory
 per conversation turn). Same dataset, same questions, same machine:
 
+![LoCoMo retrieval benchmark chart: agent-memory-mini hit@10 0.8066 and p50 latency 16.8 ms, ahead of Mem0, Zep Graphiti and Letta in the same test](docs/benchmark-chart.png)
+
 | System | hit@1 | hit@5 | hit@10 | MRR@10 | p50 latency |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | agent-memory-mini (current main, hybrid + local embeddings) | 0.3945 | 0.7148 | **0.8066** | 0.5289 | 16.8 ms |
 | Mem0 OSS 2.2.1 (infer=False, same embedding model) | 0.3763 | 0.6504 | 0.7331 | 0.4920 | 115.9 ms |
+| Zep Graphiti (cosine similarity only) | 0.3047 | 0.5579 | 0.6621 | 0.4141 | 181.8 ms |
+| Letta archival memory (semantic search) | 0.3047 | 0.5579 | 0.6621 | 0.4141 | 421.6 ms |
 | agent-memory-mini BM25 keyword recall alone | 0.3158 | 0.5449 | 0.6243 | 0.4135 | - |
 
 Honest caveats: this measures retrieval (finding the right turn), not
-LLM-judged answer accuracy. Mem0 ran with infer=False, so no LLM fact
-extraction - that is its retrieval layer only, not its default pipeline.
+LLM-judged answer accuracy. Mem0 ran with infer=False, Graphiti
+without LLM extraction and Letta archival search without its agent
+loop - retrieval layers only, not their default pipelines.
 The benchmark ingest links each turn to the previous one and our link
 propagation uses those links; stores without links still get the fusion
 and name-boost gains (about 0.764 hit@10 offline, still ahead in this
