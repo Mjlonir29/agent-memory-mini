@@ -906,15 +906,17 @@ Code: MIT (see [LICENSE](LICENSE)).
 LoCoMo retrieval benchmark (1,536 questions, categories 1-4, one memory
 per conversation turn). Same dataset, same questions, same machine:
 
-![LoCoMo retrieval benchmark chart: agent-memory-mini hit@10 0.8066 and p50 latency 16.8 ms, ahead of Mem0, Zep Graphiti and Letta in the same test](docs/benchmark-chart.png)
+![LoCoMo retrieval benchmark table: agent-memory-mini hit@10 0.8066 and p50 latency 16.8 ms, ahead of Mem0, Zep Graphiti and Letta in the same test](docs/benchmark-chart.png)
 
-| System | hit@1 | hit@5 | hit@10 | MRR@10 | p50 latency |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| agent-memory-mini (current main, hybrid + local embeddings) | 0.3945 | 0.7148 | **0.8066** | 0.5289 | 16.8 ms |
-| Mem0 OSS 2.2.1 (infer=False, same embedding model) | 0.3763 | 0.6504 | 0.7331 | 0.4920 | 115.9 ms |
-| Zep Graphiti (cosine similarity only) | 0.3047 | 0.5579 | 0.6621 | 0.4141 | 181.8 ms |
-| Letta archival memory (semantic search) | 0.3047 | 0.5579 | 0.6621 | 0.4141 | 421.6 ms |
-| agent-memory-mini BM25 keyword recall alone | 0.3158 | 0.5449 | 0.6243 | 0.4135 | - |
+| Benchmark | agent-memory-mini | Mem0 | Zep Graphiti | Letta |
+| --- | ---: | ---: | ---: | ---: |
+| hit@1 | **0.3945** | 0.3763 | 0.3047 | 0.3047 |
+| hit@5 | **0.7148** | 0.6504 | 0.5579 | 0.5579 |
+| hit@10 | **0.8066** | 0.7331 | 0.6621 | 0.6621 |
+| MRR@10 | **0.5289** | 0.4920 | 0.4141 | 0.4141 |
+| p50 latency | **16.8 ms** | 115.9 ms | 181.8 ms | 421.6 ms |
+
+![LoCoMo retrieval graphs: hit@k line chart and p50 latency bars, agent-memory-mini ahead on quality and speed](docs/benchmark-graphs.png)
 
 Honest caveats: this measures retrieval (finding the right turn), not
 LLM-judged answer accuracy. Mem0 ran with infer=False, Graphiti
