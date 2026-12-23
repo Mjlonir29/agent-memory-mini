@@ -510,6 +510,14 @@ neither is set). It binds localhost by default - a non-localhost
 `--host` prints a warning. Local-first stays the promise: no hosted
 service, no account.
 
+Roles: the single `--token` / `AGENT_MEMORY_TOKEN` value is an admin
+token, exactly as before. Add weaker tokens with
+`AGENT_MEMORY_TOKENS="reader-token:read,writer-token:write"` - a
+`read` token can call the GET endpoints but gets 403 on
+`POST /remember`, a `write` token can do both, and an unknown token
+gets 401. Give dashboards and read-only tools a `read` token instead
+of the admin one.
+
 ## Self-hosted Docker
 
 Run the HTTP server in a container on your own machine or server -
