@@ -31,7 +31,7 @@ def postgres_url() -> str | None:
 def available() -> bool:
     """True when the psycopg driver can be imported."""
     try:
-        import psycopg  # noqa: F401  # type: ignore[import-not-found]
+        import psycopg  # type: ignore[import-not-found]  # noqa: F401
     except ImportError:
         return False
     return True

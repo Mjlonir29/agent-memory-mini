@@ -209,8 +209,8 @@ def _validate_toml_fallback(text: str) -> None:
     structure = _toml_structure(text)
     depth = 0
     table = ""
-    tables = set()
-    keys = set()
+    tables: set[str] = set()
+    keys: set[tuple[str, str]] = set()
     for lineno, raw in enumerate(structure.splitlines(), 1):
         line = raw.strip()
         if depth == 0 and line:
