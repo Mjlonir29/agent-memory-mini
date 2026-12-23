@@ -17,6 +17,7 @@ from urllib.parse import parse_qs, urlparse
 
 from .api import Memory
 from .auth import TOKENS_ENV, TokenAuth, parse_tokens
+from .ratelimit import RATE_LIMIT_ENV, RateLimiter, parse_rate_limit
 
 TOKEN_ENV = "AGENT_MEMORY_TOKEN"
 LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1"}
@@ -32,20 +33,45 @@ def _int_param(params: dict, name: str, default: int) -> int:
     return value
 
 
-def make_handler(memory: Memory, token: str, tokens: dict[str, str] | None = None):
+def make_handler(
+    memory: Memory,
+    token: str,
+    tokens: dict[str, str] | None = None,
+    rate_limit: int | None = None,
+):
     auth = TokenAuth(token, tokens)
+    limiter = RateLimiter(rate_limit) if rate_limit else None
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):  # keep stdout clean
             pass
 
-        def _send(self, status: int, payload) -> None:
+        def _send(self, status: int, payload, headers: dict | None = None) -> None:
             body = json.dumps(payload).encode("utf-8")
             self.send_response(status)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
+            for name, value in (headers or {}).items():
+                self.send_header(name, str(value))
             self.end_headers()
             self.wfile.write(body)
+
+        def _rate_limited(self) -> bool:
+            """Send 429 and return True when this client is over the limit."""
+            if limiter is None:
+                return False
+            key = RateLimiter.client_key(
+                self.client_address[0], self.headers.get("Authorization", "")
+            )
+            retry = limiter.allow(key)
+            if retry is None:
+                return False
+            self._send(
+                429,
+                {"error": "rate limit exceeded"},
+                headers={"Retry-After": retry},
+            )
+            return True
 
         def _require(self, required: str) -> str | None:
             """Return the caller role, or send 401/403 and return None."""
@@ -64,6 +90,8 @@ def make_handler(memory: Memory, token: str, tokens: dict[str, str] | None = Non
             params = parse_qs(parsed.query)
             if parsed.path == "/health":
                 return self._send(200, {"status": "ok"})
+            if self._rate_limited():
+                return
             if self._require("read") is None:
                 return
             try:
@@ -87,6 +115,8 @@ def make_handler(memory: Memory, token: str, tokens: dict[str, str] | None = Non
 
         def do_POST(self) -> None:
             parsed = urlparse(self.path)
+            if self._rate_limited():
+                return
             if self._require("write") is None:
                 return
             if parsed.path != "/remember":
@@ -119,6 +149,7 @@ def serve(
     port: int = 8765,
     token: str | None = None,
     tokens: dict[str, str] | None = None,
+    rate_limit: int | None = None,
 ) -> int:
     if not token:
         token = secrets.token_urlsafe(24)
@@ -131,8 +162,12 @@ def serve(
         )
     if tokens is None:
         tokens = parse_tokens(os.environ.get(TOKENS_ENV))
+    if rate_limit is None:
+        rate_limit = parse_rate_limit(os.environ.get(RATE_LIMIT_ENV))
     memory = Memory(store)
-    httpd = ThreadingHTTPServer((host, port), make_handler(memory, token, tokens))
+    httpd = ThreadingHTTPServer(
+        (host, port), make_handler(memory, token, tokens, rate_limit=rate_limit)
+    )
     print(
         f"agent-memory serve on http://{host}:{httpd.server_address[1]} (Ctrl-C to stop)",
         flush=True,
