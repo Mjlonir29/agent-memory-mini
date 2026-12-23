@@ -444,8 +444,7 @@ def cmd_remember(args) -> int:
             parsed = datetime.fromisoformat(args.date)
         except ValueError:
             print(
-                f"error: --date must be an ISO 8601 timestamp, got {args.date!r}",
-                file=sys.stderr,
+                f"error: --date must be an ISO 8601 timestamp, got {args.date!r}", file=sys.stderr
             )
             return 2
         if parsed.tzinfo is None:
@@ -627,12 +626,7 @@ def cmd_resolve(args) -> int:
     records = store_mod.load_all(_store_path(args), passphrase=_passphrase_for(_store_path(args)))
     explanation: list[str] | None = [] if args.explain else None
     result = resolve_mod.resolve(
-        records,
-        args.policy_key,
-        at=at,
-        scope=args.scope,
-        as_of=as_of,
-        explanation=explanation,
+        records, args.policy_key, at=at, scope=args.scope, as_of=as_of, explanation=explanation
     )
     if explanation is None:
         _print_json(result)
@@ -705,8 +699,7 @@ def _run_client_setup(args, store_path) -> int:
         if unknown:
             known = ", ".join(sorted(setup_mod.CLIENTS))
             print(
-                f"error: unknown client(s) {', '.join(unknown)} (known: {known})",
-                file=sys.stderr,
+                f"error: unknown client(s) {', '.join(unknown)} (known: {known})", file=sys.stderr
             )
             return 2
     home = Path(args.home).expanduser() if getattr(args, "home", None) else Path.home()
@@ -721,12 +714,16 @@ def _run_client_setup(args, store_path) -> int:
 
 def cmd_init(args) -> int:
     store_path = _store_path(args)
-    if getattr(args, "dry_run", False) and not getattr(args, "setup", False):
-        print("error: --dry-run needs --setup", file=sys.stderr)
+    if getattr(args, "dry_run", False) and not (
+        getattr(args, "setup", False) or getattr(args, "hooks", False)
+    ):
+        print("error: --dry-run needs --setup or --hooks", file=sys.stderr)
         return 2
-    if getattr(args, "setup", False) and (args.force or args.encrypt or args.git):
+    if (getattr(args, "setup", False) or getattr(args, "hooks", False)) and (
+        args.force or args.encrypt or args.git
+    ):
         print(
-            "error: --setup cannot combine with --force, --encrypt or --git",
+            "error: --setup/--hooks cannot combine with --force, --encrypt or --git",
             file=sys.stderr,
         )
         return 2
@@ -767,14 +764,22 @@ def cmd_init(args) -> int:
         return 0
     if getattr(args, "dry_run", False):
         print(f"Store would be created at {store_path} (dry run)")
-        return _run_client_setup(args, store_path)
+        code = 0
+        if getattr(args, "setup", False):
+            code = _run_client_setup(args, store_path)
+        if getattr(args, "hooks", False):
+            code = _run_hooks_install(args, store_path) or code
+        return code
     store_mod.initialize(store_path)
     if args.git:
         return _cmd_init_git(args, store_path, "Initial memory store")
     print(f"Store ready at {store_path}")
+    code = 0
     if getattr(args, "setup", False):
-        return _run_client_setup(args, store_path)
-    return 0
+        code = _run_client_setup(args, store_path)
+    if getattr(args, "hooks", False):
+        code = _run_hooks_install(args, store_path) or code
+    return code
 
 
 def cmd_encrypt(args) -> int:
@@ -928,10 +933,7 @@ def cmd_recall(args) -> int:
         records = summary_mod.recent_records(records, args.days)
     records = summary_mod.filter_by_date(records, after, before)
     if args.json and args.format != "json":
-        print(
-            f"error: --json cannot be combined with --format {args.format}",
-            file=sys.stderr,
-        )
+        print(f"error: --json cannot be combined with --format {args.format}", file=sys.stderr)
         return 2
     try:
         results = search_mod.recall(
@@ -1691,12 +1693,7 @@ def cmd_edit(args) -> int:
 
 
 def cmd_forget(args) -> int:
-    targets = [
-        bool(args.record_id),
-        bool(args.before),
-        bool(args.session),
-        bool(args.tag),
-    ]
+    targets = [bool(args.record_id), bool(args.before), bool(args.session), bool(args.tag)]
     if sum(targets) > 1 and not (args.tag and (args.record_id or args.before)):
         print(
             "error: forget takes one target at a time: record_id, --before or --session",
@@ -1769,10 +1766,7 @@ def cmd_forget(args) -> int:
         _maybe_commit_store(store_path, f"forget notes before {cutoff.isoformat()}")
         return 0
     if not args.record_id:
-        print(
-            "error: forget requires a record_id, --before, --session or --tag",
-            file=sys.stderr,
-        )
+        print("error: forget requires a record_id, --before, --session or --tag", file=sys.stderr)
         return 2
     if args.dry_run:
         return cmd_show(args)
@@ -2452,10 +2446,7 @@ def cmd_backup(args) -> int:
         try:
             dest = store_mod.backup_to(store_path, Path(args.out), force=args.force)
         except FileExistsError:
-            print(
-                f"error: backup destination exists: {args.out}; use --force",
-                file=sys.stderr,
-            )
+            print(f"error: backup destination exists: {args.out}; use --force", file=sys.stderr)
             return 2
         except (OSError, ValueError) as exc:
             print(f"error: cannot back up to {args.out}: {exc}", file=sys.stderr)
@@ -2637,10 +2628,7 @@ def cmd_restore(args) -> int:
         print(f"error: {exc}", file=sys.stderr)
         return 2
     except OSError as exc:
-        print(
-            f"error: cannot restore {backup_path} to {store_path}: {exc}",
-            file=sys.stderr,
-        )
+        print(f"error: cannot restore {backup_path} to {store_path}: {exc}", file=sys.stderr)
         return 2
     if safety is not None:
         print(f"Current store backed up to {safety}")
@@ -2834,10 +2822,7 @@ def _warn_store_parent(value: str, target: Path) -> None:
         if parent.is_dir():
             return
     except (OSError, RuntimeError) as exc:
-        print(
-            f"warning: cannot check store directory for {target}: {exc}",
-            file=sys.stderr,
-        )
+        print(f"warning: cannot check store directory for {target}: {exc}", file=sys.stderr)
         return
     print(
         f"warning: store parent {parent} is missing or not a directory (config file {target})",
@@ -2903,6 +2888,107 @@ def cmd_config_unset(args) -> int:
     return 0
 
 
+def _run_hooks_install(args, store_path) -> int:
+    """Install auto-capture hooks into the project directory."""
+    project = Path(args.project).expanduser() if getattr(args, "project", None) else Path.cwd()
+    store = str(store_path) if getattr(args, "store", None) else None
+    results = hooks_mod.install_auto_capture(
+        project, store=store, stop=getattr(args, "stop", False), dry_run=args.dry_run
+    )
+    print("Auto-capture hooks" + (" (dry run, nothing written):" if args.dry_run else ":"))
+    print(hooks_mod.render_capture_results(results))
+    return 0
+
+
+def cmd_hooks_capture(args) -> int:
+    """Auto-capture facts from a hook payload on stdin.
+
+    SessionEnd/Stop hook target: never blocks the session, so empty
+    input and no-fact transcripts exit 0 with a short summary. Rule
+    extraction by default (fast, offline); --ollama opts into the
+    local model. Facts already stored are skipped.
+    """
+    raw = sys.stdin.read()
+    text = hooks_mod.capture_text_from_payload(raw)
+    if not text.strip():
+        print("Auto-capture: nothing to capture.")
+        return 0
+    try:
+        result = extract_mod.extract_facts(text, use_ollama=args.ollama)
+    except (extract_mod.ExtractionUnavailable, ValueError) as exc:
+        print(f"Auto-capture: skipped ({exc})")
+        return 0
+    store_path = _store_path(args)
+    passphrase = _passphrase_for(store_path)
+    existing = {
+        " ".join(str(r.get("text", "")).split()).lower()
+        for r in store_mod.load_all(store_path, passphrase=passphrase)
+    }
+    saved = []
+    for fact in result["facts"]:
+        key = " ".join(fact["text"].split()).lower()
+        if key in existing:
+            continue
+        existing.add(key)
+        if not args.dry_run:
+            saved.append(
+                store_mod.append(
+                    store_path,
+                    fact["text"],
+                    tags=["auto-capture", "extracted", *fact["tags"]],
+                    session=_default_session(args, default="current"),
+                    passphrase=passphrase,
+                    extra={"source": "auto-capture", "extract_method": result["method"]},
+                )
+            )
+        else:
+            saved.append({"text": fact["text"]})
+    verb = "would capture" if args.dry_run else "captured"
+    print(f"Auto-capture: {verb} {len(saved)} fact(s).")
+    return 0
+
+
+def cmd_hooks_capture_commit(args) -> int:
+    """Remember the latest git commit (post-commit hook target)."""
+    import subprocess
+
+    try:
+        out = subprocess.run(
+            ["git", "log", "-1", "--format=%h%x00%s%x00%b"],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        print("Auto-capture: no git commit to capture.")
+        return 0
+    if out.returncode != 0 or "\x00" not in out.stdout:
+        print("Auto-capture: no git commit to capture.")
+        return 0
+    short, subject, body = (part.strip() for part in out.stdout.split("\x00", 2))
+    text = f"Git commit {short}: {subject}"
+    if body:
+        text += f" - {' '.join(body.split())[:300]}"
+    store_path = _store_path(args)
+    passphrase = _passphrase_for(store_path)
+    for record in store_mod.load_all(store_path, passphrase=passphrase):
+        if str(record.get("text", "")).startswith(f"Git commit {short}:"):
+            print("Auto-capture: commit already captured.")
+            return 0
+    if not args.dry_run:
+        store_mod.append(
+            store_path,
+            text,
+            tags=["auto-capture", "git-commit"],
+            session=_default_session(args, default="current"),
+            passphrase=passphrase,
+            extra={"source": "git-post-commit"},
+        )
+    print(f"Auto-capture: {'would capture' if args.dry_run else 'captured'} commit {short}.")
+    return 0
+
+
 def cmd_hooks_session_start(args) -> int:
     """Print the notes a starting session should load, best match first.
 
@@ -2922,10 +3008,7 @@ def cmd_hooks_session_start(args) -> int:
     if args.json:
         _print_json(notes)
         return 0
-    print(
-        hooks_mod.render_session_start(notes, session=session, query=args.query or ""),
-        end="",
-    )
+    print(hooks_mod.render_session_start(notes, session=session, query=args.query or ""), end="")
     return 0
 
 
@@ -2962,7 +3045,16 @@ def cmd_hooks_install(args) -> int:
         if not store:
             print("error: --store must not be empty", file=sys.stderr)
             return 2
-    _print_json(hooks_mod.install_snippet(session=session, store=store))
+    if getattr(args, "cursor", False):
+        _print_json(hooks_mod.cursor_hooks_snippet(session=session, store=store))
+    elif getattr(args, "auto_capture", False):
+        _print_json(
+            hooks_mod.auto_capture_snippet(
+                session=session, store=store, stop=getattr(args, "stop", False)
+            )
+        )
+    else:
+        _print_json(hooks_mod.install_snippet(session=session, store=store))
     return 0
 
 
@@ -2983,9 +3075,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     parser.add_argument(
-        "--store",
-        default=None,
-        help="Path to the JSONL store (default .agent-memory/memory.jsonl)",
+        "--store", default=None, help="Path to the JSONL store (default .agent-memory/memory.jsonl)"
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -3036,6 +3126,19 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="With --setup: project directory for project configs "
         "(.mcp.json, .cursor/mcp.json, .vscode/mcp.json). Default: cwd.",
+    )
+    p.add_argument(
+        "--hooks",
+        action="store_true",
+        help="Also install auto-capture hooks: Claude Code "
+        "SessionStart/SessionEnd in .claude/settings.json and a git "
+        "post-commit hook when the project is a git repo.",
+    )
+    p.add_argument(
+        "--stop",
+        action="store_true",
+        help="With --hooks: also auto-capture on every Claude Code "
+        "Stop (each turn; duplicates are skipped).",
     )
     p.add_argument(
         "--home",
@@ -3092,9 +3195,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Session for the note (default: the config file session, else 'default').",
     )
     p.add_argument(
-        "--stdin",
-        action="store_true",
-        help="Read the note text from stdin instead of an argument.",
+        "--stdin", action="store_true", help="Read the note text from stdin instead of an argument."
     )
     p.add_argument(
         "--from-file",
@@ -3108,19 +3209,13 @@ def build_parser() -> argparse.ArgumentParser:
         help="Skip the warning when the same text was saved in the last 24 hours.",
     )
     p.add_argument(
-        "--date",
-        default=None,
-        help="Backdate the note, ISO 8601 timestamp (default: now).",
+        "--date", default=None, help="Backdate the note, ISO 8601 timestamp (default: now)."
     )
     p.add_argument(
-        "--policy-key",
-        default=None,
-        help="Mark the note as a decision, e.g. login.rate_limit.",
+        "--policy-key", default=None, help="Mark the note as a decision, e.g. login.rate_limit."
     )
     p.add_argument(
-        "--scope",
-        default=None,
-        help="Which app the decision applies to, e.g. mobile, web, all.",
+        "--scope", default=None, help="Which app the decision applies to, e.g. mobile, web, all."
     )
     p.add_argument(
         "--effective-from",
@@ -3220,9 +3315,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("resolve", help="Look up one decision at a point in time.")
     p.add_argument("policy_key", help="Decision to look up, e.g. login.rate_limit.")
     p.add_argument(
-        "--at",
-        default=None,
-        help="Time the question is about, ISO 8601 datetime or date.",
+        "--at", default=None, help="Time the question is about, ISO 8601 datetime or date."
     )
     p.add_argument("--scope", default="all", help="Which app the question is about (default: all).")
     p.add_argument(
@@ -3233,8 +3326,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--explain", action="store_true", help="Explain the chosen and skipped notes.")
     p.set_defaults(func=cmd_resolve)
     p = sub.add_parser(
-        "conflicts",
-        help="List decision notes that contradict each other for one policy key.",
+        "conflicts", help="List decision notes that contradict each other for one policy key."
     )
     p.add_argument("policy_key", help="Decision to check, e.g. login.rate_limit.")
     p.add_argument(
@@ -3407,10 +3499,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Only use notes in this session (default: the config file session).",
     )
     p.add_argument(
-        "--top",
-        type=int,
-        default=None,
-        help="Limit by_tag and by_session to the top N entries.",
+        "--top", type=int, default=None, help="Limit by_tag and by_session to the top N entries."
     )
     p.add_argument(
         "--format",
@@ -3525,9 +3614,7 @@ def build_parser() -> argparse.ArgumentParser:
         "export", help="Export notes as CSV, JSONL, JSON, Markdown or a handoff brief."
     )
     p.add_argument(
-        "--format",
-        choices=("csv", "jsonl", "json", "markdown", "handoff"),
-        default="csv",
+        "--format", choices=("csv", "jsonl", "json", "markdown", "handoff"), default="csv"
     )
     p.add_argument(
         "--columns",
@@ -3644,8 +3731,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_consolidate)
 
     p = sub.add_parser(
-        "retention",
-        help="Archive or delete notes older than a cutoff age (a repeatable policy).",
+        "retention", help="Archive or delete notes older than a cutoff age (a repeatable policy)."
     )
     p.add_argument(
         "--older-than",
@@ -3677,9 +3763,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--host", default="127.0.0.1", help="Bind host (default 127.0.0.1).")
     p.add_argument("--port", type=int, default=8765, help="Bind port (default 8765).")
     p.add_argument(
-        "--token",
-        default=None,
-        help="Bearer token (default: AGENT_MEMORY_TOKEN or generated).",
+        "--token", default=None, help="Bearer token (default: AGENT_MEMORY_TOKEN or generated)."
     )
     p.set_defaults(func=cmd_serve)
 
@@ -3742,7 +3826,44 @@ def build_parser() -> argparse.ArgumentParser:
         default=argparse.SUPPRESS,
         help="Store path to embed in both hook commands.",
     )
+    hp.add_argument(
+        "--auto-capture",
+        action="store_true",
+        help="Print the auto-capture snippet (SessionEnd saves facts) "
+        "instead of the handoff snippet.",
+    )
+    hp.add_argument(
+        "--stop",
+        action="store_true",
+        help="With --auto-capture: also capture on every Stop.",
+    )
+    hp.add_argument(
+        "--cursor",
+        action="store_true",
+        help="Print the Cursor .cursor/hooks.json template instead.",
+    )
     hp.set_defaults(func=cmd_hooks_install)
+
+    hp = hk.add_parser(
+        "capture",
+        help="Auto-capture facts from a hook payload on stdin (SessionEnd/Stop).",
+    )
+    hp.add_argument("--session", default=None, help="Session for captured facts.")
+    hp.add_argument(
+        "--ollama",
+        action="store_true",
+        help="Extract with the local Ollama model (default: fast rules).",
+    )
+    hp.add_argument("--dry-run", action="store_true", help="Preview without saving.")
+    hp.set_defaults(func=cmd_hooks_capture)
+
+    hp = hk.add_parser(
+        "capture-commit",
+        help="Remember the latest git commit (post-commit hook).",
+    )
+    hp.add_argument("--session", default=None, help="Session for the commit note.")
+    hp.add_argument("--dry-run", action="store_true", help="Preview without saving.")
+    hp.set_defaults(func=cmd_hooks_capture_commit)
 
     p = sub.add_parser("workspace", help="Manage named workspaces (one store per project).")
     ws = p.add_subparsers(dest="workspace_command", required=True)
@@ -3761,9 +3882,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     wp = ws.add_parser("current", help="Print the current workspace and its store path.")
     wp.add_argument(
-        "--json",
-        action="store_true",
-        help="Print the current workspace as single-line JSON.",
+        "--json", action="store_true", help="Print the current workspace as single-line JSON."
     )
     wp.set_defaults(func=cmd_workspace_current)
 
