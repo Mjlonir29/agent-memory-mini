@@ -25,13 +25,17 @@ match still ranks above a prefix match at an equal score.
 The `search` command is a plain text search over note text only (tags do
 not count as matches): see `search_text` for its ranking.
 
-Hybrid mode (`recall --hybrid`) fuses the BM25 and TF-IDF rankings
-with reciprocal rank fusion, so notes matching exact keywords and
-notes matching stemmed concepts both surface. When the optional
-embeddings extra is installed (see `embeddings.py`), the embedding
-ranking joins the fusion too. When a plain store path is passed,
-BM25 and TF-IDF scores come from the persistent inverted index
-sidecar in `index.py`, with a silent full-scan fallback.
+Hybrid mode (`recall --hybrid`) fuses rankings with reciprocal rank
+fusion: BM25 plus TF-IDF, or BM25 plus embeddings when the optional
+embeddings extra is installed (see `embeddings.py`) - TF-IDF and BM25
+are both keyword signals, so fusing all three double-counts keywords
+against the one meaning-based ranking. A name boost rewards notes
+mentioning the capitalised names in the query, and a share of a
+strong match propagates along explicit note links, so a linked
+neighbour can surface beside the note that matched. When a plain
+store path is passed, BM25 and TF-IDF scores come from the
+persistent inverted index sidecar in `index.py`, with a silent
+full-scan fallback.
 
 Embedding mode (`recall --embed`) ranks by cosine similarity to a
 local embedding model, so a note about a vehicle matches a query
@@ -305,7 +309,116 @@ def tfidf_scores(records: list, query_tokens: list) -> list:
     return scores
 
 
-RRF_K = 60
+# Reciprocal rank fusion constant. The textbook 60 flattens the top
+# ranks so much that a note ranked first by one signal barely beats a
+# note ranked tenth by both; 10 keeps the head of each ranking
+# decisive, which measured better on the LoCoMo retrieval benchmark
+# (see the agent-memory-benchmark repo) across every conversation.
+RRF_K = 10
+
+# Hybrid name boost: fraction of the query's capitalised names found
+# in a note, times this weight, added to the fused score (which spans
+# roughly 0.02-0.18 at RRF_K = 10). Names are the strongest exact
+# signal in a question - "What did Alice say about the move?" - and
+# keyword ranking alone dilutes them among the other query words.
+ENTITY_BOOST = 0.04
+
+# Hybrid link propagation: a note inherits this share of the best
+# fused score among its explicitly linked neighbours, so context
+# stored beside a strong match (the previous turn, a follow-up note)
+# can surface with it. Explicit links only, never shared tags: tags
+# are too broad to carry relevance.
+LINK_PROPAGATION = 0.3
+
+_ENTITY = re.compile(r"\b[A-Z][a-zA-Z]+\b")
+_ENTITY_STOP = {
+    "the",
+    "a",
+    "an",
+    "and",
+    "or",
+    "of",
+    "to",
+    "in",
+    "on",
+    "at",
+    "for",
+    "with",
+    "from",
+    "is",
+    "was",
+    "were",
+    "did",
+    "do",
+    "does",
+    "when",
+    "what",
+    "who",
+    "where",
+    "why",
+    "how",
+    "which",
+    "whom",
+    "whose",
+    "i",
+}
+
+
+def entity_terms(query: str) -> set:
+    """Capitalised name-like terms in the query, lowercased.
+
+    Sentence-starting question words are excluded; everything else
+    capitalised (Alice, Berlin, Acme) counts as a name a matching
+    note should mention.
+    """
+    return {w.lower() for w in _ENTITY.findall(query or "")} - _ENTITY_STOP
+
+
+def _hybrid_boosts(
+    records: list, fused: list, query: str, entity_counts: list | None = None
+) -> list:
+    """Add the name boost and link propagation to fused hybrid scores.
+
+    `entity_counts`, when given, is the per-record count of matched
+    query names from the inverted index postings, so the boost does
+    not retokenise every note per query.
+    """
+    names = entity_terms(query)
+    scores = list(fused)
+    if names and entity_counts is not None:
+        for i, matched in enumerate(entity_counts):
+            if matched:
+                scores[i] += ENTITY_BOOST * matched / len(names)
+    elif names:
+        pattern = re.compile(
+            r"\b(?:" + "|".join(re.escape(name) for name in sorted(names)) + r")\b"
+        )
+        for i, record in enumerate(records):
+            haystack = " ".join(
+                [record.get("text") or "", " ".join(record.get("tags") or [])]
+            ).lower()
+            matched = len(set(pattern.findall(haystack)))
+            if matched:
+                scores[i] += ENTITY_BOOST * matched / len(names)
+    by_id = {}
+    for i, record in enumerate(records):
+        note_id = str(record.get("id") or "").strip().lower()
+        if note_id:
+            by_id[note_id] = i
+    neighbours: dict = {}
+    for i, record in enumerate(records):
+        for link in record.get("links") or []:
+            j = by_id.get(str(link).strip().lower())
+            if j is not None and j != i:
+                neighbours.setdefault(i, set()).add(j)
+                neighbours.setdefault(j, set()).add(i)
+    if neighbours:
+        base = list(scores)
+        for i, linked in neighbours.items():
+            best = max(base[j] for j in linked)
+            if best > 0:
+                scores[i] += LINK_PROPAGATION * best
+    return scores
 
 
 def hybrid_scores(*score_lists: list) -> list:
@@ -436,10 +549,13 @@ def recall(
     regex=True: treat the query as a regular expression over note text only,
     ignoring case. All matches have equal scores, so both sort modes return
     newest first. Raises re.error for an invalid pattern.
-    hybrid=True: fuse BM25 and TF-IDF rankings with reciprocal rank
-    fusion, plus the embedding ranking when the optional embeddings
-    extra is installed or an `embedder` callable is injected; notes
-    matching any ranking can surface. store_path enables the
+    hybrid=True: fuse rankings with reciprocal rank fusion - BM25
+    plus TF-IDF, or BM25 plus the embedding ranking when the optional
+    embeddings extra is installed or an `embedder` callable is
+    injected (TF-IDF would double-count the keyword signal). Notes
+    mentioning the query's capitalised names get a boost, and a share
+    of a strong match propagates along explicit note links.
+    store_path enables the
     persistent index sidecar for plain (unfiltered, unencrypted)
     stores, with silent fallback to the full scan.
     embed=True: rank by local embedding cosine similarity (see
@@ -507,7 +623,19 @@ def recall(
                 )
             except embeddings_mod.EmbeddingsUnavailable:
                 embed_scores = [0.0] * len(records)
-    fused = hybrid_scores(bm25, tfidf, embed_scores) if hybrid and query_tokens and plain else None
+    fused = None
+    if hybrid and query_tokens and plain:
+        if any(score > 0 for score in embed_scores):
+            fused = hybrid_scores(bm25, embed_scores)
+        else:
+            fused = hybrid_scores(bm25, tfidf)
+        entity_counts = None
+        names = entity_terms(query)
+        if names and index is not None:
+            from . import index as index_mod
+
+            entity_counts = index_mod.exact_counts(index, len(records), sorted(names))
+        fused = _hybrid_boosts(records, fused, query, entity_counts)
     scored = []
     for i, r in enumerate(records):
         if outdated and str(r.get("id", "")).strip().lower() in outdated:
@@ -522,7 +650,7 @@ def recall(
         elif hybrid and query_tokens and plain:
             if fused is None or fused[i] == 0:
                 continue
-            # RRF scores span roughly 0.016-0.033; scale recency to match.
+            # RRF scores span roughly 0.02-0.18; scale recency to match.
             score = fused[i] + recency_bonus(r, now) / 100
         elif embed and query.strip():
             if embed_scores[i] == 0:

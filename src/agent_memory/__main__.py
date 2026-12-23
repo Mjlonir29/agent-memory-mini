@@ -3112,7 +3112,7 @@ def build_parser() -> argparse.ArgumentParser:
     mode.add_argument(
         "--hybrid",
         action="store_true",
-        help="Fuse BM25, TF-IDF and (when installed) embedding rankings (reciprocal rank fusion).",
+        help="Fuse BM25 with TF-IDF, or with embeddings when installed (reciprocal rank fusion).",
     )
     mode.add_argument(
         "--embed",

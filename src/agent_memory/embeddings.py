@@ -342,7 +342,14 @@ def embedding_scores(records: list, query: str, embedder=None, store_path=None) 
         return [0.0] * len(records)
     embed = _resolve(embedder)
     name = getattr(embed, "model_name", "custom")
-    query_vector = _normalised(embed([query])[0])
+    query_text = query
+    if embedder is None and "bge" in model_name().lower():
+        # BGE models are trained with this instruction on the query
+        # side only; documents stay plain. It measurably improves
+        # retrieval with the default bge-small model. Injected
+        # embedders keep the raw query, so their behaviour is exact.
+        query_text = "Represent this sentence for searching relevant passages: " + query
+    query_vector = _normalised(embed([query_text])[0])
     dim = len(query_vector)
     if dim == 0:
         return [0.0] * len(records)
