@@ -22,6 +22,14 @@ Install from PyPI:
 pip install agent-memory-mini
 ```
 
+The core install has no dependencies. For optional local embeddings
+(meaning-based recall with a small ONNX model, no API key, no torch),
+install the embeddings extra instead:
+
+```bash
+pip install "agent-memory-mini[embeddings]"
+```
+
 Or install from source for development:
 
 ```bash
@@ -543,7 +551,7 @@ agent-memory mcp
 # prompts: handoff (optional session argument)
 ```
 
-Point the client at `agent-memory mcp` (or `python -m agent_memory mcp`). It uses the same store as the CLI: pass `--store PATH` before `mcp`, set `AGENT_MEMORY_STORE`, or switch workspace with `workspace use`. Each tool mirrors its CLI command and returns the same JSON — including `recall` with `"semantic": true` for TF-IDF cosine ranking over stemmed terms alongside the existing `session`, `tag`, `tags`, `days`, `after`, `before`, `limit` and `sort` filters (mutually exclusive with `"exact": true`). Stdlib only, no new dependency. MCP is an open standard, so any MCP client works, not just Claude:
+Point the client at `agent-memory mcp` (or `python -m agent_memory mcp`). It uses the same store as the CLI: pass `--store PATH` before `mcp`, set `AGENT_MEMORY_STORE`, or switch workspace with `workspace use`. Each tool mirrors its CLI command and returns the same JSON - including `recall` with `"semantic": true` for TF-IDF cosine ranking over stemmed terms alongside the existing `session`, `tag`, `tags`, `days`, `after`, `before`, `limit` and `sort` filters (mutually exclusive with `"exact": true`). Stdlib only, no new dependency. MCP is an open standard, so any MCP client works, not just Claude:
 
 The server also exposes resources and a prompt, for clients that prefer to attach context instead of calling a tool. `resources/list` offers `memory://notes` (all notes as a JSON array), `memory://sessions` and `memory://tags` (note counts by session and by tag, as JSON objects), plus one `memory://note/<id>` resource per note; `resources/templates/list` advertises the `memory://note/{id}` template, and reading a note id (or unique prefix) returns that one note as JSON. Reading an unknown note or resource URI returns an MCP error (code -32002) instead of an empty result. `prompts/list` offers one prompt, `handoff`, with an optional `session` argument; `prompts/get` for it returns the same markdown brief as `export --format handoff` (last 7 days), narrowed to that session when one is given.
 
@@ -840,13 +848,54 @@ examples/langchain/ runnable LangChain-style memory adapter example (no API key,
 tests/              pytest: store, search, CLI subprocess
 ```
 
-## Contributors
+## Framework plugins
+
+Use agent-memory-mini as the memory layer inside your agent framework.
+Each plugin is a small separate package that depends on this core, so
+core updates flow through on upgrade. Created by Umesh Tharuka
+Malaviarachchi at Xylos Labs.
+
+Python, on PyPI:
+
+- [LangChain](https://github.com/Xylos-Labs/langchain-agent-memory-mini) - `pip install langchain-agent-memory-mini` (also listed in the [LangChain docs](https://docs.langchain.com/oss/python/integrations/providers/all_providers))
+- [LlamaIndex](https://github.com/Xylos-Labs/llama-index-memory-agent-memory-mini) - `pip install llama-index-memory-agent-memory-mini`
+- [CrewAI](https://github.com/Xylos-Labs/crewai-agent-memory-mini) - `pip install crewai-agent-memory-mini`
+- [Haystack](https://github.com/Xylos-Labs/haystack-agent-memory-mini) - `pip install haystack-agent-memory-mini`
+- [Pydantic AI](https://github.com/Xylos-Labs/pydantic-ai-agent-memory-mini) - `pip install pydantic-ai-agent-memory-mini`
+- [smolagents](https://github.com/Xylos-Labs/smolagents-agent-memory-mini) - `pip install smolagents-agent-memory-mini`
+- [AutoGen](https://github.com/Xylos-Labs/autogen-agent-memory-mini) - `pip install autogen-agent-memory-mini`
+- [OpenAI Agents SDK](https://github.com/Xylos-Labs/openai-agents-agent-memory-mini) - `pip install openai-agents-agent-memory-mini`
+- [Google ADK](https://github.com/Xylos-Labs/google-adk-agent-memory-mini) - `pip install google-adk-agent-memory-mini`
+- [Semantic Kernel](https://github.com/Xylos-Labs/semantic-kernel-agent-memory-mini) - `pip install semantic-kernel-agent-memory-mini`
+- [Agno](https://github.com/Xylos-Labs/agno-agent-memory-mini) - `pip install agno-agent-memory-mini`
+- [LangGraph](https://github.com/Xylos-Labs/langgraph-agent-memory-mini) - `pip install langgraph-agent-memory-mini`
+
+JavaScript / TypeScript, on npm:
+
+- [Mastra](https://www.npmjs.com/package/mastra-agent-memory-mini) - `npm install mastra-agent-memory-mini`
+- [n8n](https://www.npmjs.com/package/n8n-nodes-agent-memory-mini) - `npm install n8n-nodes-agent-memory-mini`
+- [Flowise](https://www.npmjs.com/package/flowise-agent-memory-mini) - `npm install flowise-agent-memory-mini`
+
+A [Dify plugin](https://github.com/Xylos-Labs/dify-agent-memory-mini) is
+also available from its repo while the marketplace listing is under review.
+
+## Contributors welcome
+
+New contributors are very welcome - this project grows one small,
+well-tested change at a time.
+
+- Start with a [good first issue](https://github.com/Xylos-Labs/agent-memory-mini/labels/good%20first%20issue)
+  or a [help wanted](https://github.com/Xylos-Labs/agent-memory-mini/labels/help%20wanted) issue.
+- Read [CONTRIBUTING.md](CONTRIBUTING.md) for setup, tests and the pull
+  request checklist.
+- Small fixes, docs improvements and new tests all count. If an issue is
+  unclear, ask on the issue before you start.
+- If agent-memory-mini is useful to you, starring the repo helps other
+  developers discover it - thank you.
 
 Thanks to everyone who has contributed!
 
 [![Contributors](https://contrib.rocks/image?repo=Xylos-Labs/agent-memory-mini)](https://github.com/Xylos-Labs/agent-memory-mini/graphs/contributors)
-
-Want to help? See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Licence
 
@@ -854,9 +903,25 @@ Code: MIT (see [LICENSE](LICENSE)).
 
 ## Benchmarks
 
-LoCoMo retrieval benchmark (1,536 questions, categories 1-4): hybrid recall with
-optional local embeddings reaches hit@10 0.7194, compared with 0.6243 for BM25
-keyword recall alone. Code, method and full results:
+LoCoMo retrieval benchmark (1,536 questions, categories 1-4, one memory
+per conversation turn). Same dataset, same questions, same machine:
+
+| System | hit@1 | hit@5 | hit@10 | MRR@10 | p50 latency |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| agent-memory-mini (current main, hybrid + local embeddings) | 0.3945 | 0.7148 | **0.8066** | 0.5289 | 16.8 ms |
+| Mem0 OSS 2.2.1 (infer=False, same embedding model) | 0.3763 | 0.6504 | 0.7331 | 0.4920 | 115.9 ms |
+| agent-memory-mini BM25 keyword recall alone | 0.3158 | 0.5449 | 0.6243 | 0.4135 | - |
+
+Honest caveats: this measures retrieval (finding the right turn), not
+LLM-judged answer accuracy. Mem0 ran with infer=False, so no LLM fact
+extraction - that is its retrieval layer only, not its default pipeline.
+The benchmark ingest links each turn to the previous one and our link
+propagation uses those links; stores without links still get the fusion
+and name-boost gains (about 0.764 hit@10 offline, still ahead in this
+test), just not the full 0.8066. The 0.8066 code is on main and ships in
+the next release; v0.10.0 on PyPI scored 0.7194 in the same test.
+
+Code, method and full results:
 https://github.com/Xylos-Labs/agent-memory-benchmark
 
 Created by Umesh Tharuka Malaviarachchi at Xylos Labs.

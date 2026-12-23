@@ -8,6 +8,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- README refresh: benchmark table updated with the current-main LoCoMo result (hit@10 0.8066 vs Mem0 OSS infer=False 0.7331 in the same test, with the link caveat stated), framework plugin list added, embeddings install shown in Quick start, contributors welcome section expanded, and the demo GIF regenerated for the current version.
+
 - Hybrid recall quality: reciprocal rank fusion now uses k=10 instead of 60 so the head of each ranking stays decisive, and when the embeddings extra is installed hybrid fuses BM25 with the embedding ranking only (TF-IDF double-counted the keyword signal against the one meaning-based ranking; without the extra it still fuses BM25 plus TF-IDF). Notes mentioning the capitalised names in the query get a boost, a share of a strong match propagates along explicit note links so a linked neighbour can surface beside it, and BGE embedding models get their recommended query instruction prefix (documents stay plain, injected embedders unchanged). On the LoCoMo retrieval benchmark (1,536 questions, same test as the Mem0 comparison in the agent-memory-benchmark repo) hybrid with embeddings improves from hit@10 0.7194 to 0.8066, ahead of Mem0 OSS at 0.7331 in that run; the benchmark ingest links each turn to the previous one, which the link propagation uses, so stores without links see the fusion and name-boost gains only.
 
 ## [0.10.0] - 2026-12-23
