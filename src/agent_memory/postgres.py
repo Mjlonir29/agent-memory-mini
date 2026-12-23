@@ -31,7 +31,7 @@ def postgres_url() -> str | None:
 def available() -> bool:
     """True when the psycopg driver can be imported."""
     try:
-        import psycopg  # noqa: F401
+        import psycopg  # noqa: F401  # type: ignore[import-not-found]
     except ImportError:
         return False
     return True
@@ -39,7 +39,7 @@ def available() -> bool:
 
 def _default_connect(url: str):
     try:
-        import psycopg
+        import psycopg  # type: ignore[import-not-found]
     except ImportError as exc:
         raise PostgresUnavailable(
             'Postgres backend needs the extra: pip install "agent-memory-mini[postgres]"'
