@@ -665,6 +665,30 @@ agent-memory remember "login rate limit is 5 attempts per minute" --session curr
 
 The same two commands work with any agent that supports session hooks: run `session-start` when a session begins and feed its output to the agent, and run `session-end` when it finishes. For an encrypted store, set `AGENT_MEMORY_PASSPHRASE` in the hook's environment, since hooks do not run in a terminal.
 
+### Auto-capture: memory without being asked
+
+Install capture hooks with the same one command (combine with
+`--setup` for the full zero-friction setup):
+
+```bash
+agent-memory init --setup --hooks        # MCP configs + capture hooks
+agent-memory init --hooks --stop         # also capture every turn
+agent-memory init --hooks --dry-run      # print the plan, write nothing
+```
+
+That merges SessionStart recall and SessionEnd auto-capture into
+`.claude/settings.json` (existing settings preserved, backup written
+first) and, in a git repo, adds a `post-commit` hook that remembers
+each commit (a foreign hook is never overwritten). At session end the
+transcript is read and durable facts are saved tagged `auto-capture`
+with the fast offline rule extractor (`hooks capture --ollama` opts
+into the local model); facts already stored are skipped, so Stop
+capture does not duplicate notes. Templates for other clients:
+`agent-memory hooks install --auto-capture` (Claude Code) and
+`agent-memory hooks install --cursor` (Cursor `.cursor/hooks.json`).
+
+Created by Umesh Tharuka Malaviarachchi at Xylos Labs.
+
 ## Git-backed sync
 
 Memory should follow you across machines. Git is the sync transport, and history comes free:

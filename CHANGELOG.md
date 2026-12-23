@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Auto-capture hooks: `agent-memory init --hooks` (combinable with `--setup`, `--stop` for every-turn capture, `--dry-run` to preview) merges SessionStart recall and SessionEnd auto-capture into `.claude/settings.json` with backups and preserved settings, and adds a git `post-commit` hook that remembers each commit without ever overwriting a foreign hook. New `hooks capture` reads the SessionEnd/Stop payload and transcript, extracts durable facts with the offline rule extractor (`--ollama` opts into the local model), skips facts already stored, and never blocks the session; `hooks capture-commit` dedupes by commit hash. Templates: `hooks install --auto-capture` and `hooks install --cursor`.
 - Zero-friction setup: `agent-memory init --setup` detects installed MCP clients (Claude Code, Cursor, VS Code, Codex) by config file, config directory or binary on PATH and adds the agent-memory MCP server to each config, preserving existing settings, backing up every changed file to `<name>.bak`, skipping configs that do not parse, and doing nothing on a second run. `--dry-run` prints the plan and writes nothing; `--clients claude,cursor` configures named clients even when not detected. Plain `init` is unchanged.
 
 - Security scanning in CI: a `security.yml` workflow runs pip-audit over the optional extras and dev tools plus CodeQL for Python (on dependency changes, weekly, and on demand), and Dependabot now watches pip and GitHub Actions weekly.
