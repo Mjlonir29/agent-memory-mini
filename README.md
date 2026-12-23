@@ -848,3 +848,12 @@ Want to help? See [CONTRIBUTING.md](CONTRIBUTING.md).
 ## Licence
 
 Code: MIT (see [LICENSE](LICENSE)).
+
+## Benchmarks
+
+LoCoMo retrieval benchmark (1,536 questions, categories 1-4): hybrid recall with
+optional local embeddings reaches hit@10 0.7194, compared with 0.6243 for BM25
+keyword recall alone. Code, method and full results:
+https://github.com/Xylos-Labs/agent-memory-benchmark
+
+Created by Umesh Tharuka Malaviarachchi at Xylos Labs.
