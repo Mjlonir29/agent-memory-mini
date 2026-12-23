@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Optional AES-256-GCM store encryption: `pip install "agent-memory-mini[encryption]"` plus `AGENT_MEMORY_ENCRYPTION=aesgcm` switches new writes to the v2 envelope (same PBKDF2-HMAC-SHA256 600,000-iteration key derivation); decryption reads v1 and v2 either way and the dependency-free v1 envelope stays the default. Decrypt also refuses absurd PBKDF2 iteration counts from a tampered envelope instead of burning CPU on them.
 - Opt-in audit log for `serve`: set `AGENT_MEMORY_AUDIT_LOG` to a file path and every request appends one JSON line (time, method, path, status, role, client). Tokens, query strings and note text are never logged; off by default.
 - Opt-in rate limiting for `serve`: set `AGENT_MEMORY_RATE_LIMIT` to a requests-per-minute budget per client (IP plus token) and over-limit requests get 429 with `Retry-After`; `/health` is never limited and limiting is off by default.
 - Role-based bearer tokens for `serve`: `AGENT_MEMORY_TOKENS="reader:read,writer:write"` adds read-only and write tokens beside the existing single token, which keeps working unchanged as admin. A read token can call the GET endpoints but gets 403 on `POST /remember`; an unknown token still gets 401.
