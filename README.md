@@ -14,6 +14,14 @@ Created by Umesh Tharuka Malaviarachchi at [Xylos Labs](https://github.com/Xylos
 
 ![agent-memory-mini terminal demo](docs/demo.gif)
 
+**Benchmark:** LoCoMo retrieval hit@10 **0.8066** at 16.8 ms p50,
+ahead of Mem0 (0.7331), Zep Graphiti and Letta (0.6621) in the same
+1,536-question test - retrieval only, caveats and full results in
+[Benchmarks](#benchmarks). Reproduce it in one line:
+`git clone https://github.com/Xylos-Labs/agent-memory-benchmark && cd agent-memory-benchmark && python3 -m venv .venv && .venv/bin/pip install -r requirements.txt && .venv/bin/python benchmark.py`
+
+Zero-friction start: `pip install agent-memory-mini && agent-memory init --setup --hooks`
+
 ## Quick start
 
 Install from PyPI:

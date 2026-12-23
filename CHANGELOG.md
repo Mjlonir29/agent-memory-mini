@@ -24,6 +24,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- README leads with the benchmark result (LoCoMo retrieval hit@10 0.8066, caveats linked), a one-line reproduce command, and the zero-friction `init --setup --hooks` start.
+
 - README benchmark chart added (`docs/benchmark-chart.png`) with Zep Graphiti and Letta rows in the table.
 
 - README refresh: benchmark table updated with the current-main LoCoMo result (hit@10 0.8066 vs Mem0 OSS infer=False 0.7331 in the same test, with the link caveat stated), framework plugin list added, embeddings install shown in Quick start, contributors welcome section expanded, and the demo GIF regenerated for the current version.
