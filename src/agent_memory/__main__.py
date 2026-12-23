@@ -81,6 +81,7 @@ from . import retention as retention_mod
 from . import search as search_mod
 from . import secrets_scan as secrets_scan_mod
 from . import server as server_mod
+from . import setup as setup_mod
 from . import store as store_mod
 from . import summary as summary_mod
 from . import templates as templates_mod
@@ -443,7 +444,8 @@ def cmd_remember(args) -> int:
             parsed = datetime.fromisoformat(args.date)
         except ValueError:
             print(
-                f"error: --date must be an ISO 8601 timestamp, got {args.date!r}", file=sys.stderr
+                f"error: --date must be an ISO 8601 timestamp, got {args.date!r}",
+                file=sys.stderr,
             )
             return 2
         if parsed.tzinfo is None:
@@ -625,7 +627,12 @@ def cmd_resolve(args) -> int:
     records = store_mod.load_all(_store_path(args), passphrase=_passphrase_for(_store_path(args)))
     explanation: list[str] | None = [] if args.explain else None
     result = resolve_mod.resolve(
-        records, args.policy_key, at=at, scope=args.scope, as_of=as_of, explanation=explanation
+        records,
+        args.policy_key,
+        at=at,
+        scope=args.scope,
+        as_of=as_of,
+        explanation=explanation,
     )
     if explanation is None:
         _print_json(result)
@@ -689,8 +696,40 @@ def cmd_similar(args) -> int:
     return 0
 
 
+def _run_client_setup(args, store_path) -> int:
+    """Detect MCP clients and wire agent-memory into their configs."""
+    clients = None
+    if getattr(args, "clients", None):
+        clients = [c.strip().lower() for c in args.clients.split(",") if c.strip()]
+        unknown = [c for c in clients if c not in setup_mod.CLIENTS]
+        if unknown:
+            known = ", ".join(sorted(setup_mod.CLIENTS))
+            print(
+                f"error: unknown client(s) {', '.join(unknown)} (known: {known})",
+                file=sys.stderr,
+            )
+            return 2
+    home = Path(args.home).expanduser() if getattr(args, "home", None) else Path.home()
+    project = Path(args.project).expanduser() if getattr(args, "project", None) else Path.cwd()
+    store = str(store_path) if getattr(args, "store", None) else None
+    plan = setup_mod.plan_setup(home, project, store=store, clients=clients)
+    results = setup_mod.apply_plan(plan, dry_run=args.dry_run)
+    print("MCP client setup" + (" (dry run, nothing written):" if args.dry_run else ":"))
+    print(setup_mod.render_results(results, dry_run=args.dry_run))
+    return 0
+
+
 def cmd_init(args) -> int:
     store_path = _store_path(args)
+    if getattr(args, "dry_run", False) and not getattr(args, "setup", False):
+        print("error: --dry-run needs --setup", file=sys.stderr)
+        return 2
+    if getattr(args, "setup", False) and (args.force or args.encrypt or args.git):
+        print(
+            "error: --setup cannot combine with --force, --encrypt or --git",
+            file=sys.stderr,
+        )
+        return 2
     if args.remote and not args.git:
         print("error: --remote needs --git", file=sys.stderr)
         return 2
@@ -726,10 +765,15 @@ def cmd_init(args) -> int:
         if args.git:
             return _cmd_init_git(args, store_path, "Clear memory store")
         return 0
+    if getattr(args, "dry_run", False):
+        print(f"Store would be created at {store_path} (dry run)")
+        return _run_client_setup(args, store_path)
     store_mod.initialize(store_path)
     if args.git:
         return _cmd_init_git(args, store_path, "Initial memory store")
     print(f"Store ready at {store_path}")
+    if getattr(args, "setup", False):
+        return _run_client_setup(args, store_path)
     return 0
 
 
@@ -884,7 +928,10 @@ def cmd_recall(args) -> int:
         records = summary_mod.recent_records(records, args.days)
     records = summary_mod.filter_by_date(records, after, before)
     if args.json and args.format != "json":
-        print(f"error: --json cannot be combined with --format {args.format}", file=sys.stderr)
+        print(
+            f"error: --json cannot be combined with --format {args.format}",
+            file=sys.stderr,
+        )
         return 2
     try:
         results = search_mod.recall(
@@ -1644,7 +1691,12 @@ def cmd_edit(args) -> int:
 
 
 def cmd_forget(args) -> int:
-    targets = [bool(args.record_id), bool(args.before), bool(args.session), bool(args.tag)]
+    targets = [
+        bool(args.record_id),
+        bool(args.before),
+        bool(args.session),
+        bool(args.tag),
+    ]
     if sum(targets) > 1 and not (args.tag and (args.record_id or args.before)):
         print(
             "error: forget takes one target at a time: record_id, --before or --session",
@@ -1717,7 +1769,10 @@ def cmd_forget(args) -> int:
         _maybe_commit_store(store_path, f"forget notes before {cutoff.isoformat()}")
         return 0
     if not args.record_id:
-        print("error: forget requires a record_id, --before, --session or --tag", file=sys.stderr)
+        print(
+            "error: forget requires a record_id, --before, --session or --tag",
+            file=sys.stderr,
+        )
         return 2
     if args.dry_run:
         return cmd_show(args)
@@ -2397,7 +2452,10 @@ def cmd_backup(args) -> int:
         try:
             dest = store_mod.backup_to(store_path, Path(args.out), force=args.force)
         except FileExistsError:
-            print(f"error: backup destination exists: {args.out}; use --force", file=sys.stderr)
+            print(
+                f"error: backup destination exists: {args.out}; use --force",
+                file=sys.stderr,
+            )
             return 2
         except (OSError, ValueError) as exc:
             print(f"error: cannot back up to {args.out}: {exc}", file=sys.stderr)
@@ -2579,7 +2637,10 @@ def cmd_restore(args) -> int:
         print(f"error: {exc}", file=sys.stderr)
         return 2
     except OSError as exc:
-        print(f"error: cannot restore {backup_path} to {store_path}: {exc}", file=sys.stderr)
+        print(
+            f"error: cannot restore {backup_path} to {store_path}: {exc}",
+            file=sys.stderr,
+        )
         return 2
     if safety is not None:
         print(f"Current store backed up to {safety}")
@@ -2773,7 +2834,10 @@ def _warn_store_parent(value: str, target: Path) -> None:
         if parent.is_dir():
             return
     except (OSError, RuntimeError) as exc:
-        print(f"warning: cannot check store directory for {target}: {exc}", file=sys.stderr)
+        print(
+            f"warning: cannot check store directory for {target}: {exc}",
+            file=sys.stderr,
+        )
         return
     print(
         f"warning: store parent {parent} is missing or not a directory (config file {target})",
@@ -2858,7 +2922,10 @@ def cmd_hooks_session_start(args) -> int:
     if args.json:
         _print_json(notes)
         return 0
-    print(hooks_mod.render_session_start(notes, session=session, query=args.query or ""), end="")
+    print(
+        hooks_mod.render_session_start(notes, session=session, query=args.query or ""),
+        end="",
+    )
     return 0
 
 
@@ -2916,7 +2983,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     parser.add_argument(
-        "--store", default=None, help="Path to the JSONL store (default .agent-memory/memory.jsonl)"
+        "--store",
+        default=None,
+        help="Path to the JSONL store (default .agent-memory/memory.jsonl)",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -2943,6 +3012,35 @@ def build_parser() -> argparse.ArgumentParser:
         "--encrypt",
         action="store_true",
         help="Encrypt the store with a passphrase (prompts, or set AGENT_MEMORY_PASSPHRASE).",
+    )
+    p.add_argument(
+        "--setup",
+        action="store_true",
+        help="Also detect installed MCP clients (Claude Code, Cursor, "
+        "VS Code, Codex) and add agent-memory to their configs, "
+        "backing up any file changed.",
+    )
+    p.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="With --setup: print the setup plan and write nothing.",
+    )
+    p.add_argument(
+        "--clients",
+        default=None,
+        help="With --setup: comma list to configure even if not "
+        "detected (claude,cursor,vscode,codex).",
+    )
+    p.add_argument(
+        "--project",
+        default=None,
+        help="With --setup: project directory for project configs "
+        "(.mcp.json, .cursor/mcp.json, .vscode/mcp.json). Default: cwd.",
+    )
+    p.add_argument(
+        "--home",
+        default=None,
+        help="With --setup: home directory to look in (default: your home).",
     )
     p.set_defaults(func=cmd_init)
 
@@ -2994,7 +3092,9 @@ def build_parser() -> argparse.ArgumentParser:
         help="Session for the note (default: the config file session, else 'default').",
     )
     p.add_argument(
-        "--stdin", action="store_true", help="Read the note text from stdin instead of an argument."
+        "--stdin",
+        action="store_true",
+        help="Read the note text from stdin instead of an argument.",
     )
     p.add_argument(
         "--from-file",
@@ -3008,13 +3108,19 @@ def build_parser() -> argparse.ArgumentParser:
         help="Skip the warning when the same text was saved in the last 24 hours.",
     )
     p.add_argument(
-        "--date", default=None, help="Backdate the note, ISO 8601 timestamp (default: now)."
+        "--date",
+        default=None,
+        help="Backdate the note, ISO 8601 timestamp (default: now).",
     )
     p.add_argument(
-        "--policy-key", default=None, help="Mark the note as a decision, e.g. login.rate_limit."
+        "--policy-key",
+        default=None,
+        help="Mark the note as a decision, e.g. login.rate_limit.",
     )
     p.add_argument(
-        "--scope", default=None, help="Which app the decision applies to, e.g. mobile, web, all."
+        "--scope",
+        default=None,
+        help="Which app the decision applies to, e.g. mobile, web, all.",
     )
     p.add_argument(
         "--effective-from",
@@ -3114,7 +3220,9 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("resolve", help="Look up one decision at a point in time.")
     p.add_argument("policy_key", help="Decision to look up, e.g. login.rate_limit.")
     p.add_argument(
-        "--at", default=None, help="Time the question is about, ISO 8601 datetime or date."
+        "--at",
+        default=None,
+        help="Time the question is about, ISO 8601 datetime or date.",
     )
     p.add_argument("--scope", default="all", help="Which app the question is about (default: all).")
     p.add_argument(
@@ -3125,7 +3233,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--explain", action="store_true", help="Explain the chosen and skipped notes.")
     p.set_defaults(func=cmd_resolve)
     p = sub.add_parser(
-        "conflicts", help="List decision notes that contradict each other for one policy key."
+        "conflicts",
+        help="List decision notes that contradict each other for one policy key.",
     )
     p.add_argument("policy_key", help="Decision to check, e.g. login.rate_limit.")
     p.add_argument(
@@ -3298,7 +3407,10 @@ def build_parser() -> argparse.ArgumentParser:
         help="Only use notes in this session (default: the config file session).",
     )
     p.add_argument(
-        "--top", type=int, default=None, help="Limit by_tag and by_session to the top N entries."
+        "--top",
+        type=int,
+        default=None,
+        help="Limit by_tag and by_session to the top N entries.",
     )
     p.add_argument(
         "--format",
@@ -3413,7 +3525,9 @@ def build_parser() -> argparse.ArgumentParser:
         "export", help="Export notes as CSV, JSONL, JSON, Markdown or a handoff brief."
     )
     p.add_argument(
-        "--format", choices=("csv", "jsonl", "json", "markdown", "handoff"), default="csv"
+        "--format",
+        choices=("csv", "jsonl", "json", "markdown", "handoff"),
+        default="csv",
     )
     p.add_argument(
         "--columns",
@@ -3530,7 +3644,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_consolidate)
 
     p = sub.add_parser(
-        "retention", help="Archive or delete notes older than a cutoff age (a repeatable policy)."
+        "retention",
+        help="Archive or delete notes older than a cutoff age (a repeatable policy).",
     )
     p.add_argument(
         "--older-than",
@@ -3562,7 +3677,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--host", default="127.0.0.1", help="Bind host (default 127.0.0.1).")
     p.add_argument("--port", type=int, default=8765, help="Bind port (default 8765).")
     p.add_argument(
-        "--token", default=None, help="Bearer token (default: AGENT_MEMORY_TOKEN or generated)."
+        "--token",
+        default=None,
+        help="Bearer token (default: AGENT_MEMORY_TOKEN or generated).",
     )
     p.set_defaults(func=cmd_serve)
 
@@ -3644,7 +3761,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     wp = ws.add_parser("current", help="Print the current workspace and its store path.")
     wp.add_argument(
-        "--json", action="store_true", help="Print the current workspace as single-line JSON."
+        "--json",
+        action="store_true",
+        help="Print the current workspace as single-line JSON.",
     )
     wp.set_defaults(func=cmd_workspace_current)
 
