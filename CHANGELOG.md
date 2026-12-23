@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-23
+
 ### Added
 
 - Import Notion database exports with `import --format notion-csv`, including tags, sessions and dry-run previews (#298).
@@ -14,11 +16,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Edit a note in place in the TUI: pressing `e` on the selected note opens its text prefilled, Enter saves through the same store write path as CLI `edit` (id, timestamp, tags and session kept), Esc cancels with no change, and empty text is refused with a visible message; it works on the searched/tag-filtered list and keeps the selection on the edited note (#261).
 
 - Check a backup's integrity without restoring it with `agent-memory backup --verify` (the newest timestamped backup beside the store, or a chosen file with `--out FILE`): prints the note count and exits 0 when valid, exits 2 for a missing or corrupt archive, and never modifies the store or the backup (#300).
-### Changed
-
-- Recall latency: the index and embedding sidecars are now compact binary files (`<store>.index.bin`, `<store>.embed.bin`) instead of JSON, so a cold start parses arrays instead of a multi-megabyte JSON document; old `.index.json` / `.embed.json` sidecars are read once and migrated automatically. Embedding vectors are stored unit-normalised as float32 in one contiguous block and scored by dot product (through numpy when it is already imported, as fastembed brings it in; the core still imports nothing new), the embedding cache is trusted by store fingerprint like the index instead of re-hashing every note per query, exact-token tie-breaks are only computed for tied scores, and recency timestamps are parsed once and cached. On the LoCoMo retrieval benchmark (1,536 questions, hit@10 unchanged at 0.7194 for hybrid with embeddings) warm hybrid recall is now dominated by embedding the query itself, about 14 ms median on the largest conversation locally, down from about 260 ms mean before.
-
-### Added
 
 - MCP `recall` tool accepts a `semantic` boolean argument to rank matches with TF-IDF cosine similarity over stemmed terms (mirroring `recall --semantic`), combining with existing filters while leaving default BM25 recall unchanged and rejecting non-boolean values or `exact: true` with an MCP tool error (#279).
 
@@ -29,6 +26,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - Hybrid recall: `agent-memory recall --hybrid` and `Memory.recall(hybrid=True)` fuse the BM25 keyword ranking and the TF-IDF semantic ranking with reciprocal rank fusion, so exact keyword matches and stemmed concept matches surface together. Default, semantic, fuzzy, regex and exact recall are unchanged.
 - Persistent inverted index sidecar (`<store>.index.bin`) for plain unfiltered stores: BM25 and TF-IDF scores come from token postings instead of retokenising every note per query, keyed by store size and modification time with silent fallback to the full scan on any mismatch or corruption. Encrypted and filtered recall never use it. The Python API also caches parsed records while the store file is unchanged.
+
+### Changed
+
+- Recall latency: the index and embedding sidecars are now compact binary files (`<store>.index.bin`, `<store>.embed.bin`) instead of JSON, so a cold start parses arrays instead of a multi-megabyte JSON document; old `.index.json` / `.embed.json` sidecars are read once and migrated automatically. Embedding vectors are stored unit-normalised as float32 in one contiguous block and scored by dot product (through numpy when it is already imported, as fastembed brings it in; the core still imports nothing new), the embedding cache is trusted by store fingerprint like the index instead of re-hashing every note per query, exact-token tie-breaks are only computed for tied scores, and recency timestamps are parsed once and cached. On the LoCoMo retrieval benchmark (1,536 questions, hit@10 unchanged at 0.7194 for hybrid with embeddings) warm hybrid recall is now dominated by embedding the query itself, about 14 ms median on the largest conversation locally, down from about 260 ms mean before.
 
 ## [0.9.0] - 2026-12-21
 
