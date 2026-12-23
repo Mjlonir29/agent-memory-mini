@@ -149,7 +149,10 @@ python -m agent_memory recall --regex "bug #[0-9]+"
 python -m agent_memory recall --semantic "deploying database migration failure"
 
 # Hybrid: fuse keyword (BM25) and semantic (TF-IDF) rankings, so exact
-# matches and stemmed concept matches surface together. Plain stores
+# matches and stemmed concept matches surface together; with the
+# embeddings extra installed it fuses BM25 with the embedding ranking
+# instead. Notes mentioning the names in the query are boosted, and a
+# share of a strong match propagates along explicit note links. Plain stores
 # also get a persistent binary index sidecar (<store>.index.bin) so recall
 # scores candidate notes from postings instead of rescanning the store
 python -m agent_memory recall --hybrid "deploying database migration failure"
