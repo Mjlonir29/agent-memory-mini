@@ -3,9 +3,12 @@
 Returns counts by tag, session, and UTC day, total notes, and the newest notes.
 """
 
+import math
 from collections import Counter
 from datetime import date, datetime, timedelta, timezone
 from itertools import islice
+
+from . import search as search_mod
 
 
 def _record_timestamp(record: dict) -> datetime:
@@ -312,3 +315,84 @@ def summarise(records: list, days: int = 7, top: int | None = None) -> dict:
         "latest": recent[-5:][::-1],
         "by_day": dict(Counter(_utc_day(_record_timestamp(r)) for r in recent)),
     }
+
+
+def smart_summary(records: list, limit: int = 5) -> dict:
+    """Extractive summary: the most representative notes, by TF-IDF centrality.
+
+    Each note (text plus tags) becomes a TF-IDF vector - sublinear term
+    frequency (1 + ln tf) and smoothed inverse document frequency
+    ln(1 + N / df), the same weighting `recall --semantic` uses - and is
+    scored by cosine similarity to the centroid (mean vector) of all the
+    notes given. A note whose term mix looks like the store as a whole
+    scores high; an outlier on an unrelated topic scores low. No LLM and
+    no invented content: the summary is the top notes themselves, best
+    first. Ties keep stored order, so the ranking is deterministic for
+    the same store. Notes with no usable tokens score 0.0 and rank last,
+    in stored order. An empty store returns an empty note list.
+    """
+    docs = []
+    for record in records:
+        tags = record.get("tags") or []
+        haystack = " ".join([str(record.get("text") or ""), " ".join(str(t) for t in tags)])
+        docs.append(search_mod.tokens(haystack))
+    doc_freq: Counter = Counter()
+    for doc in docs:
+        doc_freq.update(set(doc))
+    total = len(records)
+
+    def vector(doc: list) -> dict:
+        counts = Counter(doc)
+        weights = {
+            term: (1 + math.log(count)) * math.log(1 + total / doc_freq[term])
+            for term, count in counts.items()
+        }
+        norm = math.sqrt(sum(w * w for w in weights.values()))
+        if norm == 0:
+            return {}
+        return {term: w / norm for term, w in weights.items()}
+
+    vectors = [vector(doc) for doc in docs]
+    centroid: dict = {}
+    for vec in vectors:
+        for term, weight in vec.items():
+            centroid[term] = centroid.get(term, 0.0) + weight
+    centroid_norm = math.sqrt(sum(w * w for w in centroid.values()))
+    scored = []
+    for index, (record, vec) in enumerate(zip(records, vectors)):
+        if vec and centroid_norm:
+            score = sum(w * centroid.get(term, 0.0) for term, w in vec.items()) / centroid_norm
+        else:
+            score = 0.0
+        scored.append((index, round(score, 4), record))
+    scored.sort(key=lambda item: (-item[1], item[0]))
+    notes = [
+        {
+            "id": record.get("id", ""),
+            "text": record.get("text", ""),
+            "session": record_session(record),
+            "tags": record.get("tags", []),
+            "timestamp": record.get("timestamp", ""),
+            "score": score,
+        }
+        for _index, score, record in scored[:limit]
+    ]
+    return {"smart": True, "total": total, "limit": limit, "notes": notes}
+
+
+def render_smart_markdown(result: dict) -> str:
+    """Render a `smart_summary` dict as Markdown headings and bullets."""
+    lines = ["# Smart summary", "", f"Total: {result.get('total', 0)}", "", "## Representative"]
+    lines.append("")
+    notes = result.get("notes", [])
+    if notes:
+        for note in notes:
+            tags = ", ".join(note.get("tags", []))
+            suffix = f" [{tags}]" if tags else ""
+            lines.append(
+                f"- {note.get('timestamp', '')} ({note.get('session', 'default')}) "
+                f"{_one_line(note.get('text', ''))}{suffix} (score {note.get('score', 0)})"
+            )
+    else:
+        lines.append("- none")
+    return "\n".join(lines) + "\n"

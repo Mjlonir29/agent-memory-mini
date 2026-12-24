@@ -1163,12 +1163,35 @@ def cmd_summary(args) -> int:
     if args.top is not None and args.top < 1:
         print("error: --top must be a positive integer", file=sys.stderr)
         return 2
+    smart = getattr(args, "smart", False)
+    if not smart and (getattr(args, "limit", None) is not None or getattr(args, "tag", None)):
+        print("error: --limit and --tag need --smart", file=sys.stderr)
+        return 2
+    if smart and args.top is not None:
+        print("error: --top cannot be used with --smart (use --limit)", file=sys.stderr)
+        return 2
+    if smart and not _validate_limit(args.limit if args.limit is not None else 5):
+        print("error: --limit must be a positive integer", file=sys.stderr)
+        return 2
     records = store_mod.load_all(_store_path(args), passphrase=_passphrase_for(_store_path(args)))
     session = _default_session(args)
     if session:
         records = [r for r in records if r.get("session") == session]
     if args.session:
         records = [r for r in records if r.get("session") == args.session]
+    if smart:
+        if args.tag:
+            tag = args.tag.strip().lower()
+            records = [r for r in records if tag in {t.lower() for t in r.get("tags", [])}]
+        records = summary_mod.recent_records(records, args.days)
+        result = summary_mod.smart_summary(
+            records, limit=args.limit if args.limit is not None else 5
+        )
+        result["days"] = args.days
+        if args.format == "markdown":
+            print(summary_mod.render_smart_markdown(result), end="")
+            return 0
+        return _print_json_out(result, single_line=args.json, out=args.out)
     result = summary_mod.summarise(records, days=args.days, top=args.top)
     if args.format == "markdown":
         print(summary_mod.render_markdown(result), end="")
@@ -3717,6 +3740,20 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--top", type=int, default=None, help="Limit by_tag and by_session to the top N entries."
     )
+    p.add_argument(
+        "--smart",
+        action="store_true",
+        help="Extractive summary: the most representative notes, ranked by "
+        "TF-IDF centrality, instead of counts. --session, --tag and --days "
+        "filter the notes ranked; --limit caps how many are shown.",
+    )
+    p.add_argument(
+        "--limit",
+        type=int,
+        default=None,
+        help="With --smart, maximum representative notes to show (default: 5).",
+    )
+    p.add_argument("--tag", default=None, help="With --smart, only rank notes having this tag.")
     p.add_argument(
         "--format",
         choices=("json", "markdown"),
