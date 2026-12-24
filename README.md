@@ -92,9 +92,11 @@ python -m agent_memory restore backup-2026-12-05T120000.jsonl --yes
 python -m agent_memory --store other/memory.jsonl restore backup-2026-12-05T120000.jsonl --yes
 
 # Validate every line in the store file and report any corrupt records.
-# Future-dated notes and notes with empty or whitespace-only text are
-# reported as warnings with their ids; warnings alone still exit 0,
-# while corrupt lines exit non-zero
+# Future-dated notes, notes with empty or whitespace-only text, and live
+# contradictions between decision notes (same policy_key, overlapping
+# scope and validity, different content, both ids named) are reported
+# as warnings; warnings alone still exit 0, while corrupt lines exit
+# non-zero. Superseded and expired decision notes do not warn.
 python -m agent_memory doctor
 
 # Fix safe problems (missing trailing newline, duplicate ids, unparseable
@@ -936,7 +938,7 @@ policies and notes not yet known at `--as-of`.
 agent-memory resolve login.rate_limit --at 2026-12-12 --scope mobile --explain
 ```
 
-**Conflicts.** `conflicts <policy_key>` finds contradicting decision notes before they bite: pairs with the same `policy_key` whose scopes can apply to the same app (equal scopes, or one of them `all`) and whose effective windows overlap, but with different text. Notes superseded by another note are ignored, and `--scope` narrows the check to one app (default: all scopes). Each conflict lists both `source_ids`, the two notes, and the overlap window (`overlap_from`, `overlap_until`, null when the overlap never ends); with no conflicts it prints an empty list and `count` 0.
+**Conflicts.** `conflicts <policy_key>` finds contradicting decision notes before they bite: pairs with the same `policy_key` whose scopes can apply to the same app (equal scopes, or one of them `all`) and whose effective windows overlap, but with different text. Notes superseded by another note are ignored, and `--scope` narrows the check to one app (default: all scopes). Each conflict lists both `source_ids`, the two notes, and the overlap window (`overlap_from`, `overlap_until`, null when the overlap never ends); with no conflicts it prints an empty list and `count` 0. With no policy key, `conflicts` checks every key in the store and reports only live contradictions: superseded and expired decision notes and plain notes never warn, the same rule `doctor` uses for its contradiction warnings.
 **Handoff.** `export --format handoff` writes a markdown brief for the next agent session: recent decisions, notes grouped by session, top tags, and any unresolved `resolve` ambiguities (a decision key `resolve` reports as `ambiguous`, with both source ids). It covers the last 7 days by default; `--days` controls the window. An empty store, or no notes in the window, gives a clear empty brief instead of an error. The other export filters (`--session`, `--tag`, `--tags`, `--after`, `--before`) narrow the brief the same way they narrow CSV and JSON exports.
 
 **Markdown notes.** `export --format markdown` prints one section per note with its ID, timestamp, session, tags and full text. It supports the same `--session`, `--tag`, `--tags`, `--days`, `--after`, `--before` and `--out` options as other exports. When no notes match, it prints `No notes to export.`

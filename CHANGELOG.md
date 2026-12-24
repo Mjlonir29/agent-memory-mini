@@ -15,6 +15,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Tag distribution: `stats --by-tag` lists each tag with its note count (count descending, then tag), reports untagged notes on an `(untagged)` line, and combines with `--days`, `--top` and `--json`. Default stats output is unchanged (#322).
 - HTML export: `export --format html` writes a standalone HTML page with each note title or ID, timestamp, session, tags and text, with all note content HTML-escaped. Existing formats and defaults are unchanged (#323).
 - `summary --smart`: an extractive summary of the most representative notes, ranked by TF-IDF centrality (cosine similarity to the centroid of the filtered notes, the same weighting as `recall --semantic`), with `--limit` capping how many notes are shown (default 5) and `--session`, `--tag` and `--days` filtering the notes ranked. Ranking is deterministic for the same store, an empty store exits with code 0, `--format markdown` renders the same notes as bullets, and plain `summary` output is unchanged (#283).
+- Contradiction detection between decision notes: `doctor` now warns (exit code stays 0, like its other warnings) when two live decision notes share a `policy_key` with overlapping scope and validity period but different content, naming both note ids, and `conflicts` with no policy key reports every such contradiction in the store in the existing conflicts JSON shape. Superseded notes, expired notes and plain non-decision notes never warn; `conflicts <policy_key>` is unchanged (#282).
 
 ## [0.12.0] - 2026-12-24
 
