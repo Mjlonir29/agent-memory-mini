@@ -1,0 +1,54 @@
+{
+  "name": "agent-memory-mini",
+  "displayName": "agent-memory-mini",
+  "description": "Remember selected text and recall notes from agent-memory-mini, without leaving the editor.",
+  "version": "0.1.0",
+  "publisher": "xylos-labs",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "activationEvents": [
+    "onCommand:agentMemory.rememberSelection",
+    "onCommand:agentMemory.recall"
+  ],
+  "main": "./extension.js",
+  "scripts": {
+    "test": "node --test test/*.test.js"
+  },
+  "contributes": {
+    "commands": [
+      {
+        "command": "agentMemory.rememberSelection",
+        "title": "agent-memory: Remember Selection"
+      },
+      {
+        "command": "agentMemory.recall",
+        "title": "agent-memory: Recall Notes"
+      }
+    ],
+    "configuration": {
+      "title": "agent-memory-mini",
+      "properties": {
+        "agentMemory.storePath": {
+          "type": "string",
+          "default": "",
+          "description": "Path to the memory store file. Empty uses the CLI default resolution (AGENT_MEMORY_STORE, workspace, config file, then .agent-memory/memory.jsonl)."
+        },
+        "agentMemory.cliPath": {
+          "type": "string",
+          "default": "agent-memory",
+          "description": "Path or name of the agent-memory CLI executable."
+        },
+        "agentMemory.session": {
+          "type": "string",
+          "default": "",
+          "description": "Session for remembered notes. Empty uses the CLI default session."
+        }
+      }
+    }
+  }
+}
