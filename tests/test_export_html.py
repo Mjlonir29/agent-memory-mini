@@ -96,15 +96,24 @@ def test_export_html_out_file_and_tag_filter(tmp_path):
     _write_store(
         tmp_path,
         [
-            {"id": "a1", "timestamp": "2026-12-20T09:00:00+00:00",
-             "session": "s", "text": "keep me", "tags": ["bug"]},
-            {"id": "b2", "timestamp": "2026-12-20T10:00:00+00:00",
-             "session": "s", "text": "drop me", "tags": ["ui"]},
+            {
+                "id": "a1",
+                "timestamp": "2026-12-20T09:00:00+00:00",
+                "session": "s",
+                "text": "keep me",
+                "tags": ["bug"],
+            },
+            {
+                "id": "b2",
+                "timestamp": "2026-12-20T10:00:00+00:00",
+                "session": "s",
+                "text": "drop me",
+                "tags": ["ui"],
+            },
         ],
     )
     out = tmp_path / "notes.html"
-    result = _run(tmp_path, "export", "--format", "html", "--tag", "bug",
-                  "--out", str(out))
+    result = _run(tmp_path, "export", "--format", "html", "--tag", "bug", "--out", str(out))
     assert result.returncode == 0, result.stderr
     page = out.read_text(encoding="utf-8")
     assert "keep me" in page
@@ -114,8 +123,15 @@ def test_export_html_out_file_and_tag_filter(tmp_path):
 def test_export_default_format_unchanged(tmp_path):
     _write_store(
         tmp_path,
-        [{"id": "a1", "timestamp": "2026-12-20T09:00:00+00:00",
-          "session": "s", "text": "plain csv note", "tags": ["bug"]}],
+        [
+            {
+                "id": "a1",
+                "timestamp": "2026-12-20T09:00:00+00:00",
+                "session": "s",
+                "text": "plain csv note",
+                "tags": ["bug"],
+            }
+        ],
     )
     result = _run(tmp_path, "export")
     assert result.returncode == 0, result.stderr
