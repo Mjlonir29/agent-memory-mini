@@ -72,6 +72,7 @@ python -m agent_memory backup --verify
 python -m agent_memory backup --verify --out snapshots/memory.jsonl
 
 # List backups by modification time, newest first, with UTC dates and sizes
+python -m agent_memory backup --list  # same listing, read-only, creates nothing
 python -m agent_memory backups
 
 # Preview cleanup by file modification time, then confirm deletion
@@ -226,6 +227,8 @@ python -m agent_memory list --after 2026-11-01 --before 2026-11-30
 python -m agent_memory list --limit 10 --reverse   # show the last 10 matches in store order, not timestamp order
 python -m agent_memory list --limit 10 --offset 10  # next page: skip the 10 newest matches, then take 10
 
+# List notes alphabetically by title (or first text line); add --reverse for Z-A
+python -m agent_memory list --sort title
 # List sessions and their note counts
 python -m agent_memory sessions
 python -m agent_memory sessions --sort count   # most notes first, ties by name
