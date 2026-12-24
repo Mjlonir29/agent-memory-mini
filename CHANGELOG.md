@@ -8,8 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
-- `backup --list` lists the available backups beside the store, newest first, with creation dates and sizes, without creating a backup (#326).
-- `list --sort title` orders notes alphabetically (case-insensitive, using the first text line when a note has no title); `--reverse` gives reverse alphabetical order (#324).
+- Tag distribution: `stats --by-tag` lists each tag with its note count (count descending, then tag), reports untagged notes on an `(untagged)` line, and combines with `--days`, `--top` and `--json`. Default stats output is unchanged (#322).
 - HTML export: `export --format html` writes a standalone HTML page with each note title or ID, timestamp, session, tags and text, with all note content HTML-escaped. Existing formats and defaults are unchanged (#323).
 
 ## [0.12.0] - 2026-12-24
