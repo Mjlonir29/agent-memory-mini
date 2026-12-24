@@ -1133,27 +1133,12 @@ def cmd_list(args) -> int:
     if args.days is not None:
         records = summary_mod.recent_records(records, args.days)
     records = summary_mod.filter_by_date(records, after, before)
-    if getattr(args, "sort", None) == "title":
-        ordered = sorted(records, key=_note_title_key, reverse=args.reverse)
-        selected = ordered[args.offset : args.offset + args.limit]
-        _print_json(selected, single_line=args.json)
-        return 0
     # Page from the newest end: --offset skips that many selected notes
     # before --limit applies, so limit+offset walks to older pages.
     end = len(records) - args.offset
     selected = records[max(0, end - args.limit) : end] if end > 0 else []
     _print_json(selected if args.reverse else selected[::-1], single_line=args.json)
     return 0
-
-
-def _note_title_key(record) -> str:
-    title = record.get("title")
-    if isinstance(title, str) and title.strip():
-        return title.strip().casefold()
-    for line in str(record.get("text") or "").splitlines():
-        if line.strip():
-            return line.strip().casefold()
-    return ""
 
 
 def cmd_summary(args) -> int:
@@ -1209,6 +1194,24 @@ def cmd_stats(args) -> int:
     result = summary_mod.store_stats(
         records, days=args.days, store_size_bytes=store_size, top=args.top
     )
+    if getattr(args, "by_tag", False):
+        untagged = summary_mod.count_untagged(records, days=args.days)
+        if args.json:
+            breakdown = {"by_tag": result["by_tag"], "untagged": untagged}
+            if "other" in result:
+                breakdown["other"] = result["other"]["by_tag"]
+            _print_json(breakdown, single_line=True)
+            return 0
+        if not result["by_tag"] and not untagged:
+            print("No tags found.")
+            return 0
+        for tag, count in result["by_tag"].items():
+            print(f"{tag}: {count}")
+        if "other" in result and result["other"]["by_tag"]:
+            print(f"other: {result['other']['by_tag']}")
+        if untagged:
+            print(f"(untagged): {untagged}")
+        return 0
     _print_json(result, single_line=args.json)
     return 0
 
@@ -2518,19 +2521,6 @@ def cmd_tui(args) -> int:
 
 def cmd_backup(args) -> int:
     store_path = _store_path(args)
-    if getattr(args, "list", False):
-        if (
-            args.out is not None
-            or args.force
-            or getattr(args, "verify", False)
-            or (getattr(args, "keep", None) is not None)
-        ):
-            print(
-                "error: --list cannot be combined with --out, --force, --verify or --keep",
-                file=sys.stderr,
-            )
-            return 2
-        return _list_backups(store_path)
     if getattr(args, "verify", False):
         return _verify_backup(store_path, args)
     keep = getattr(args, "keep", None)
@@ -2641,12 +2631,9 @@ def cmd_backups(args) -> int:
         return _clean_backups(_store_path(args), days, args.yes)
     if args.older_than is not None:
         raise ValueError("--older-than requires --clean")
-    return _list_backups(_store_path(args))
 
-
-def _list_backups(store_path: Path) -> int:
     found = False
-    for path in store_mod.list_backups(store_path):
+    for path in store_mod.list_backups(_store_path(args)):
         try:
             info = path.stat()
         except FileNotFoundError:
@@ -3606,19 +3593,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Only list notes having at least one of these tags.",
     )
     p.add_argument("--days", type=int, help="Only list notes from the last N days.")
-    p.add_argument(
-        "--sort",
-        choices=("date", "title"),
-        default=None,
-        help="Order notes by date (the default, newest first) or by title "
-        "(alphabetical, case-insensitive; the first line of the note text "
-        "when a note has no title).",
-    )
-    p.add_argument(
-        "--reverse",
-        action="store_true",
-        help="Reverse the order: oldest first, or reverse alphabetical with --sort title.",
-    )
+    p.add_argument("--reverse", action="store_true", help="Show the selected notes oldest first.")
     p.add_argument("--json", action="store_true", help="Print the JSON result on one line.")
     p.set_defaults(func=cmd_list)
 
@@ -3671,6 +3646,13 @@ def build_parser() -> argparse.ArgumentParser:
         help="Show the N largest sessions and tags and sum omitted counts under 'other'.",
     )
     p.add_argument("--json", action="store_true", help="Print the JSON result on one line.")
+    p.add_argument(
+        "--by-tag",
+        action="store_true",
+        help="List each tag with its note count (count descending, then tag), "
+        "plus an (untagged) line when notes have no tags. "
+        "Combines with --days, --top and --json.",
+    )
     p.set_defaults(func=cmd_stats)
 
     p = sub.add_parser("sessions", help="List sessions and their note counts.")
@@ -4062,13 +4044,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.set_defaults(func=cmd_tui)
 
-    p = sub.add_parser("backup", help="Copy the store file to a backup, or list backups.")
-    p.add_argument(
-        "--list",
-        action="store_true",
-        help="List the available backups beside the store, newest first, "
-        "with their creation dates and sizes, without creating a backup.",
-    )
+    p = sub.add_parser("backup", help="Copy the store file to a backup.")
     p.add_argument("--out", metavar="FILE", help="Write to FILE instead of a timestamped path.")
     p.add_argument("--force", action="store_true", help="Allow replacing an existing --out file.")
     p.add_argument(

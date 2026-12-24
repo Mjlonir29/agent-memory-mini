@@ -211,6 +211,34 @@ def _stats_timestamp(record: dict) -> datetime | None:
     return stamp.astimezone(timezone.utc)
 
 
+def _stats_counted(records: list, days: int | None, now: datetime | None) -> list:
+    """Records `store_stats` counts: all, or those inside the *days* window."""
+    if days is None:
+        return list(records)
+    moment = now or datetime.now(timezone.utc)
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    cutoff = moment - timedelta(days=days)
+    return [
+        record
+        for record in records
+        if (stamp := _stats_timestamp(record)) is not None and stamp >= cutoff
+    ]
+
+
+def count_untagged(
+    records: list, days: int | None = None, now: datetime | None = None
+) -> int:
+    """Notes with no usable tag, over the same window `store_stats` counts."""
+    return sum(
+        1
+        for record in _stats_counted(records, days, now)
+        if not any(
+            isinstance(tag, str) and tag.strip() for tag in record.get("tags", [])
+        )
+    )
+
+
 def store_stats(
     records: list,
     days: int | None = None,
@@ -231,18 +259,7 @@ def store_stats(
     counted note has a parseable timestamp. *top* limits only the ranked
     breakdowns. The omitted counts are summed separately under `other`.
     """
-    if days is None:
-        counted = list(records)
-    else:
-        moment = now or datetime.now(timezone.utc)
-        if moment.tzinfo is None:
-            moment = moment.replace(tzinfo=timezone.utc)
-        cutoff = moment - timedelta(days=days)
-        counted = [
-            record
-            for record in records
-            if (stamp := _stats_timestamp(record)) is not None and stamp >= cutoff
-        ]
+    counted = _stats_counted(records, days, now)
     by_session = dict(
         sorted(
             Counter(record_session(record) for record in counted).items(),
