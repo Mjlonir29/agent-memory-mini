@@ -2641,9 +2641,12 @@ def cmd_backups(args) -> int:
         return _clean_backups(_store_path(args), days, args.yes)
     if args.older_than is not None:
         raise ValueError("--older-than requires --clean")
+    return _list_backups(_store_path(args))
 
+
+def _list_backups(store_path: Path) -> int:
     found = False
-    for path in store_mod.list_backups(_store_path(args)):
+    for path in store_mod.list_backups(store_path):
         try:
             info = path.stat()
         except FileNotFoundError:
