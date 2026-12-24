@@ -364,6 +364,14 @@ python -m agent_memory summary --format markdown > summary.md
 # Show only the top three tags
 python -m agent_memory summary --top 3
 
+# Extractive smart summary: the most representative notes, ranked by
+# TF-IDF centrality (no LLM, the notes themselves, best first).
+# --limit caps how many are shown (default 5); --session, --tag and
+# --days filter the notes ranked. An empty store exits with code 0.
+python -m agent_memory summary --smart
+python -m agent_memory summary --smart --limit 3 --session auth --tag bug --days 30
+python -m agent_memory summary --smart --format markdown
+
 # Save the summary as JSON as well as printing it
 python -m agent_memory summary --out summary.json
 
