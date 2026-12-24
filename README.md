@@ -989,6 +989,7 @@ tests/              pytest: store, search, resolve, CLI subprocess, MCP client, 
 src/agent_memory/   package: store (JSONL), search (keyword), summary (counts), compact, retention, handoff (brief),, tui (curses UI), CLI
 examples/langchain/ runnable LangChain-style memory adapter example (no API key, no new dependency)
 examples/crewai/    CrewAI remember/recall/search tools example (mock model, no paid key, no core dependency)
+editors/vscode/     VS Code extension outline: remember selection and recall from the editor (install from source)
 tests/              pytest: store, search, CLI subprocess
 ```
 
