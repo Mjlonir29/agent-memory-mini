@@ -1004,8 +1004,7 @@ loop - retrieval layers only, not their default pipelines.
 The benchmark ingest links each turn to the previous one and our link
 propagation uses those links; stores without links still get the fusion
 and name-boost gains (about 0.764 hit@10 offline, still ahead in this
-test), just not the full 0.8066. The 0.8066 code is on main and ships in
-the next release; v0.10.0 on PyPI scored 0.7194 in the same test.
+test), just not the full 0.8066. The 0.8066 code ships in v0.11.0; v0.10.0 scored 0.7194 in the same test.
 
 Code, method and full results:
 https://github.com/Xylos-Labs/agent-memory-benchmark

@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-24
+
 ### Added
 
 - Auto-capture hooks: `agent-memory init --hooks` (combinable with `--setup`, `--stop` for every-turn capture, `--dry-run` to preview) merges SessionStart recall and SessionEnd auto-capture into `.claude/settings.json` with backups and preserved settings, and adds a git `post-commit` hook that remembers each commit without ever overwriting a foreign hook. New `hooks capture` reads the SessionEnd/Stop payload and transcript, extracts durable facts with the offline rule extractor (`--ollama` opts into the local model), skips facts already stored, and never blocks the session; `hooks capture-commit` dedupes by commit hash. Templates: `hooks install --auto-capture` and `hooks install --cursor`.
