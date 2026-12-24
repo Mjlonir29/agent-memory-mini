@@ -226,9 +226,7 @@ def _stats_counted(records: list, days: int | None, now: datetime | None) -> lis
     ]
 
 
-def count_untagged(
-    records: list, days: int | None = None, now: datetime | None = None
-) -> int:
+def count_untagged(records: list, days: int | None = None, now: datetime | None = None) -> int:
     """Notes with no usable tag, over the same window `store_stats` counts."""
     return sum(
         1
