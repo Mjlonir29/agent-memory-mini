@@ -222,7 +222,7 @@ def _common_scope(first, second):
     return second if first == "all" else first
 
 
-def find_conflicts(records, policy_key, scope="all"):
+def find_conflicts(records, policy_key, scope="all", now=None):
     """Find pairs of decision notes that contradict each other.
 
     Two notes conflict when they share a `policy_key`, their scopes can
@@ -232,6 +232,10 @@ def find_conflicts(records, policy_key, scope="all"):
 
     `scope` narrows the check to one app (default `all` checks every
     scope): only notes whose scope is that app or `all` are considered.
+    When `now` is given, notes expired at that moment (`valid_until` at
+    or before it) are ignored too, so a contradiction that is already
+    over does not warn; superseded notes are ignored either way, even
+    when the note replacing them has itself expired.
 
     Returns a list of conflict dicts, each with the shared `policy_key`,
     the common `scope`, the `source_ids` of both notes, the two full
@@ -254,6 +258,8 @@ def find_conflicts(records, policy_key, scope="all"):
             continue
         window = _decision_window(record)
         if window is None:
+            continue
+        if now is not None and window[1] is not None and window[1] <= _parse_moment(now):
             continue
         recorded_at = _record_moment(record, "recorded_at", "timestamp")
         candidates.append((window[0], recorded_at, record, window, note_scope))
@@ -285,3 +291,30 @@ def find_conflicts(records, policy_key, scope="all"):
                 }
             )
     return conflicts
+
+
+def find_contradictions(records, scope="all", now=None):
+    """Every contradiction between decision notes, across all policy keys.
+
+    The store-wide form of `find_conflicts`: decision notes (those with
+    a non-empty `policy_key`) that share a key, have overlapping scope
+    and validity period, but different content. Non-decision notes are
+    ignored, and so are superseded notes and notes expired at `now`
+    (default: the current UTC time), so only contradictions that are
+    still live are reported. Each entry has the same shape as a
+    `find_conflicts` entry, with both note ids in `source_ids`.
+    Entries are ordered by policy key, then as `find_conflicts`
+    orders pairs, so output is deterministic for the same store.
+    """
+    moment = _parse_moment(now) if now is not None else datetime.now(timezone.utc)
+    keys = sorted(
+        {
+            record["policy_key"]
+            for record in records
+            if isinstance(record.get("policy_key"), str) and record["policy_key"].strip()
+        }
+    )
+    contradictions = []
+    for key in keys:
+        contradictions.extend(find_conflicts(records, key, scope=scope, now=moment))
+    return contradictions

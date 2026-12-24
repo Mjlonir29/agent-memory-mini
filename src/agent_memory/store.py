@@ -41,6 +41,7 @@ from . import conflict as conflict_mod
 from . import crypto as crypto_mod
 from . import locking as locking_mod
 from . import postgres as postgres_mod
+from . import resolve as resolve_mod
 from . import secrets_scan as secrets_mod
 
 
@@ -960,6 +961,7 @@ def _validate_text(
     valid = 0
     errors: list[tuple[int, str]] = []
     warnings: list[tuple[int, str]] = []
+    readable: list[tuple[int, dict]] = []
     for lineno, raw_line in enumerate(text.splitlines(), start=1):
         line = raw_line.strip()
         if not line:
@@ -982,6 +984,7 @@ def _validate_text(
             errors.append((lineno, ", ".join(missing)))
             continue
         valid += 1
+        readable.append((lineno, obj))
         # A structurally readable note can still confuse recall ranking
         # and summaries: warn (without failing) when it is dated in the
         # future or its text is empty. Both timestamp fields are checked,
@@ -997,6 +1000,23 @@ def _validate_text(
                 )
         if not obj["text"].strip():
             warnings.append((lineno, f"note {obj['id']} has empty text"))
+    # Live contradictions between decision notes warn like the other
+    # doctor warnings (exit code stays 0): same policy_key, overlapping
+    # scope and validity, different content. Superseded and expired
+    # notes and plain notes never warn; see resolve.find_contradictions.
+    line_by_record = {id(record): lineno for lineno, record in readable}
+    for conflict in resolve_mod.find_contradictions(
+        [record for _lineno, record in readable], now=moment
+    ):
+        first_id, second_id = conflict["source_ids"]
+        warnings.append(
+            (
+                line_by_record.get(id(conflict["notes"][1]), 0),
+                f"contradiction: notes {first_id} and {second_id} share "
+                f"policy_key {conflict['policy_key']} (scope {conflict['scope']}) "
+                "but have different content",
+            )
+        )
     return checked, valid, errors, warnings
 
 
@@ -1011,8 +1031,10 @@ def doctor_report(
     object, missing id, or missing/non-string text). Warnings are
     readable notes that are future-dated (a parseable ``timestamp`` or
     ``recorded_at`` after *now*, defaulting to the current UTC time) or
-    whose text is empty or whitespace-only; warned notes still count as
-    valid. A missing store returns ``(0, 0, [], [])``.
+    whose text is empty or whitespace-only, or that contradict another
+    live decision note (same `policy_key`, overlapping scope and
+    validity, different content; both note ids are named); warned notes
+    still count as valid. A missing store returns ``(0, 0, [], [])``.
     """
     pg = _postgres(store_path)
     if pg is not None:

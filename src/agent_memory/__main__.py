@@ -644,7 +644,12 @@ def cmd_resolve(args) -> int:
 
 def cmd_conflicts(args) -> int:
     records = store_mod.load_all(_store_path(args))
-    found = resolve_mod.find_conflicts(records, args.policy_key, scope=args.scope)
+    if args.policy_key:
+        found = resolve_mod.find_conflicts(records, args.policy_key, scope=args.scope)
+    else:
+        # No key: every live contradiction in the store (superseded and
+        # expired decision notes do not warn), same entry shape.
+        found = resolve_mod.find_contradictions(records, scope=args.scope)
     _print_json(
         {
             "policy_key": args.policy_key,
@@ -3553,9 +3558,17 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--explain", action="store_true", help="Explain the chosen and skipped notes.")
     p.set_defaults(func=cmd_resolve)
     p = sub.add_parser(
-        "conflicts", help="List decision notes that contradict each other for one policy key."
+        "conflicts",
+        help="List decision notes that contradict each other, for one policy "
+        "key or (with no key) across the whole store.",
     )
-    p.add_argument("policy_key", help="Decision to check, e.g. login.rate_limit.")
+    p.add_argument(
+        "policy_key",
+        nargs="?",
+        default=None,
+        help="Decision to check, e.g. login.rate_limit. Omit to check every "
+        "policy key; superseded and expired notes do not warn.",
+    )
     p.add_argument(
         "--scope",
         default="all",
