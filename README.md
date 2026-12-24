@@ -72,7 +72,6 @@ python -m agent_memory backup --verify
 python -m agent_memory backup --verify --out snapshots/memory.jsonl
 
 # List backups by modification time, newest first, with UTC dates and sizes
-python -m agent_memory backup --list   # same listing, read-only, creates nothing
 python -m agent_memory backups
 
 # Preview cleanup by file modification time, then confirm deletion
@@ -226,8 +225,6 @@ python -m agent_memory list --days 7
 python -m agent_memory list --after 2026-11-01 --before 2026-11-30
 python -m agent_memory list --limit 10 --reverse   # show the last 10 matches in store order, not timestamp order
 python -m agent_memory list --limit 10 --offset 10  # next page: skip the 10 newest matches, then take 10
-python -m agent_memory list --sort title            # alphabetical by title (first line of the note text), case-insensitive
-python -m agent_memory list --sort title --limit 10 --offset 10  # page through the alphabetical order
 
 # List sessions and their note counts
 python -m agent_memory sessions
@@ -333,6 +330,10 @@ python -m agent_memory import notes.jsonl --dry-run
 # Export a JSON array, or filter exported notes by tag
 python -m agent_memory export --format json --out notes.json
 python -m agent_memory export --tag auth --out auth-tagged.csv
+
+# Export a standalone HTML page to view or share in a browser
+# (note text, tags and titles are HTML-escaped)
+python -m agent_memory export --format html --out notes.html
 
 # Export a markdown handoff brief for the next agent session
 python -m agent_memory export --format handoff --out HANDOFF.md
@@ -928,6 +929,8 @@ agent-memory resolve login.rate_limit --at 2026-12-12 --scope mobile --explain
 **Handoff.** `export --format handoff` writes a markdown brief for the next agent session: recent decisions, notes grouped by session, top tags, and any unresolved `resolve` ambiguities (a decision key `resolve` reports as `ambiguous`, with both source ids). It covers the last 7 days by default; `--days` controls the window. An empty store, or no notes in the window, gives a clear empty brief instead of an error. The other export filters (`--session`, `--tag`, `--tags`, `--after`, `--before`) narrow the brief the same way they narrow CSV and JSON exports.
 
 **Markdown notes.** `export --format markdown` prints one section per note with its ID, timestamp, session, tags and full text. It supports the same `--session`, `--tag`, `--tags`, `--days`, `--after`, `--before` and `--out` options as other exports. When no notes match, it prints `No notes to export.`
+
+**HTML export.** `export --format html` writes a valid, standalone HTML document (inline styles, no external assets) with one section per note: title where a note has one, otherwise its ID, plus timestamp, session, tags and full text. All note content is HTML-escaped, so stored markup cannot break or inject into the page. It supports the same filters and `--out` as the other export formats, and an empty store still produces a valid page saying there are no notes to export.
 
 ## Why use it: agent handoff in 30 seconds
 

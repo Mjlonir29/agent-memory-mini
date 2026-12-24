@@ -8,8 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
-- `backup --list` lists the available timestamped backups beside the store, newest first, with name, UTC creation date and size, without creating, modifying or deleting any backup; with no backups it prints a clear message and exits 0. It shares the existing `backups` listing, and combining it with `--out`, `--force`, `--verify` or `--keep` fails with a clear error (#326).
-- `list --sort title` orders notes alphabetically by title (an explicit `title` value when a record carries one, otherwise the first non-empty line of the note text), case-insensitively and stably for equal titles; `--offset`/`--limit` page through the alphabetical order and `--reverse` reverses it. `--sort date` names the existing newest-first order, which stays the default, and an invalid sort value fails with a clear error listing the valid options (#324).
+- HTML export: `export --format html` writes a standalone HTML page with each note title or ID, timestamp, session, tags and text, with all note content HTML-escaped. Existing formats and defaults are unchanged (#323).
 
 ## [0.12.0] - 2026-12-24
 
