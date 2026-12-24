@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- `backup --list` lists the available timestamped backups beside the store, newest first, with name, UTC creation date and size, without creating, modifying or deleting any backup; with no backups it prints a clear message and exits 0. It shares the existing `backups` listing, and combining it with `--out`, `--force`, `--verify` or `--keep` fails with a clear error (#326).
+
 ## [0.12.0] - 2026-12-24
 
 ### Added
