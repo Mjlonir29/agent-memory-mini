@@ -2458,6 +2458,19 @@ def cmd_tui(args) -> int:
 
 def cmd_backup(args) -> int:
     store_path = _store_path(args)
+    if getattr(args, "list", False):
+        if (
+            args.out is not None
+            or args.force
+            or getattr(args, "verify", False)
+            or (getattr(args, "keep", None) is not None)
+        ):
+            print(
+                "error: --list cannot be combined with --out, --force, --verify or --keep",
+                file=sys.stderr,
+            )
+            return 2
+        return _list_backups(store_path)
     if getattr(args, "verify", False):
         return _verify_backup(store_path, args)
     keep = getattr(args, "keep", None)
@@ -2568,9 +2581,18 @@ def cmd_backups(args) -> int:
         return _clean_backups(_store_path(args), days, args.yes)
     if args.older_than is not None:
         raise ValueError("--older-than requires --clean")
+    return _list_backups(_store_path(args))
 
+
+def _list_backups(store_path: Path) -> int:
+    """List the timestamped backups beside the store, newest first.
+
+    Shared by `backups` and `backup --list`. Read-only: listing never
+    creates, modifies or deletes a backup, and an empty listing is a
+    clear message with exit code 0, not an error.
+    """
     found = False
-    for path in store_mod.list_backups(_store_path(args)):
+    for path in store_mod.list_backups(store_path):
         try:
             info = path.stat()
         except FileNotFoundError:
@@ -3974,7 +3996,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.set_defaults(func=cmd_tui)
 
-    p = sub.add_parser("backup", help="Copy the store file to a backup.")
+    p = sub.add_parser("backup", help="Copy the store file to a backup, or list backups.")
+    p.add_argument(
+        "--list",
+        action="store_true",
+        help="List the available backups beside the store, newest first, "
+        "with their creation dates and sizes, without creating a backup.",
+    )
     p.add_argument("--out", metavar="FILE", help="Write to FILE instead of a timestamped path.")
     p.add_argument("--force", action="store_true", help="Allow replacing an existing --out file.")
     p.add_argument(
