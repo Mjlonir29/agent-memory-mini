@@ -318,3 +318,21 @@ def test_fish_completion_includes_tags_rename():
     script = generate_completion(build_parser(), "fish")
     assert "__agent_memory_using tags' -a rename" in script
     assert "__agent_memory_using tags rename' -l dry-run" in script
+
+
+def test_cli_tags_rename_missing_store_is_clear_message_and_creates_nothing(tmp_path):
+    result = _run(tmp_path, "tags", "rename", "old", "new")
+    assert result.returncode == 0, result.stderr
+    assert "No notes tagged 'old'; nothing renamed." in result.stdout
+    assert not (tmp_path / "memory.jsonl").exists()
+
+
+def test_cli_tags_help_mentions_rename_command(tmp_path):
+    result = _run(tmp_path, "tags", "--help")
+    assert result.returncode == 0, result.stderr
+    assert "rename" in result.stdout
+    assert "Rename a tag on every note" in result.stdout
+    rename_help = _run(tmp_path, "tags", "rename", "--help")
+    assert rename_help.returncode == 0, rename_help.stderr
+    assert "old_tag" in rename_help.stdout
+    assert "new_tag" in rename_help.stdout
