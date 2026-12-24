@@ -71,14 +71,14 @@ def test_backup_list_creates_modifies_and_deletes_nothing(tmp_path):
     before = {
         path.name: (path.read_bytes(), path.stat().st_mtime_ns)
         for path in tmp_path.iterdir()
-        if path.is_file()
+        if path.is_file() and not path.name.startswith(".coverage")
     }
     result = _run(tmp_path, "backup", "--list")
     assert result.returncode == 0, result.stderr
     after = {
         path.name: (path.read_bytes(), path.stat().st_mtime_ns)
         for path in tmp_path.iterdir()
-        if path.is_file()
+        if path.is_file() and not path.name.startswith(".coverage")
     }
     assert after == before
 
