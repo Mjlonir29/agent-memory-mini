@@ -97,6 +97,12 @@ python -m agent_memory --store other/memory.jsonl restore backup-2026-12-05T1200
 # scope and validity, different content, both ids named) are reported
 # as warnings; warnings alone still exit 0, while corrupt lines exit
 # non-zero. Superseded and expired decision notes do not warn.
+# Future-dated notes, notes with empty or whitespace-only text, exact
+# duplicate notes, and near-duplicate pairs (TF-IDF cosine similarity
+# 0.9 or more, checked among the most recent 1000 notes so large
+# stores stay fast; exact duplicates are checked across the whole
+# store) are reported as warnings naming both note ids; warnings
+# alone still exit 0, while corrupt lines exit non-zero
 python -m agent_memory doctor
 
 # Fix safe problems (missing trailing newline, duplicate ids, unparseable
