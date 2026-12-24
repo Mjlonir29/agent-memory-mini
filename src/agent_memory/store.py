@@ -42,6 +42,7 @@ from . import crypto as crypto_mod
 from . import locking as locking_mod
 from . import postgres as postgres_mod
 from . import resolve as resolve_mod
+from . import search as search_mod
 from . import secrets_scan as secrets_mod
 
 
@@ -1017,6 +1018,23 @@ def _validate_text(
                 "but have different content",
             )
         )
+    # Duplicate notes warn like the other doctor warnings (exit code
+    # stays 0), naming both ids: exact duplicates across the whole
+    # store, near-duplicates at TF-IDF cosine 0.9 or more among the
+    # most recent 1000 notes (the large-store guard; see
+    # search.duplicate_pairs).
+    line_by_record = {id(record): lineno for lineno, record in readable}
+    for pair in search_mod.duplicate_pairs([record for _lineno, record in readable]):
+        first_id, second_id = pair["source_ids"]
+        if pair["kind"] == "exact":
+            reason = f"exact duplicate: notes {first_id} and {second_id} have the same text"
+        else:
+            reason = (
+                f"near-duplicate: notes {first_id} and {second_id} are very similar "
+                f"(TF-IDF cosine {pair['similarity']}, threshold "
+                f"{search_mod.NEAR_DUPLICATE_THRESHOLD})"
+            )
+        warnings.append((line_by_record.get(id(pair["notes"][1]), 0), reason))
     return checked, valid, errors, warnings
 
 
@@ -1035,6 +1053,11 @@ def doctor_report(
     live decision note (same `policy_key`, overlapping scope and
     validity, different content; both note ids are named); warned notes
     still count as valid. A missing store returns ``(0, 0, [], [])``.
+    whose text is empty or whitespace-only, or that duplicate another
+    note (exact duplicates, and near-duplicates at TF-IDF cosine 0.9 or
+    more among the most recent 1000 notes; both note ids are named);
+    warned notes still count as valid. A missing store returns
+    ``(0, 0, [], [])``.
     """
     pg = _postgres(store_path)
     if pg is not None:

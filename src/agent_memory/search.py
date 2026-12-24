@@ -760,3 +760,103 @@ def search_text(records: list, query: str, limit: int = 10, regex: bool = False)
         scored.append(((distinct, phrase_hit, sum(counts), i), record))
     scored.sort(key=lambda item: item[0], reverse=True)
     return [record for _score, record in scored[:limit]]
+
+
+# Doctor duplicate detection: two notes are near-duplicates when the
+# TF-IDF cosine similarity of their text reaches this threshold. 0.9 is
+# deliberately strict - a note that merely covers the same topic scores
+# far below it, while the same note saved again with a word or two
+# changed scores above it.
+NEAR_DUPLICATE_THRESHOLD = 0.9
+
+# Guard for large stores: exact duplicates are found by hashing, so
+# they are checked across the whole store, but near-duplicate pairing
+# is quadratic in the worst case, so only the most recent this many
+# notes are paired for the near-duplicate check.
+NEAR_DUPLICATE_MAX_NOTES = 1000
+
+
+def duplicate_pairs(
+    records: list,
+    threshold: float = NEAR_DUPLICATE_THRESHOLD,
+    max_near_notes: int = NEAR_DUPLICATE_MAX_NOTES,
+) -> list:
+    """Exact and near-duplicate note pairs, for `doctor` warnings.
+
+    Exact duplicates share the same normalized text (case, punctuation
+    and whitespace ignored) and are found across every record given.
+    Near-duplicates are pairs whose text TF-IDF cosine similarity is
+    at least `threshold` (default 0.9); to keep large stores fast only
+    the most recent `max_near_notes` records are paired for that
+    check, and only pairs sharing a term are scored. Exact pairs are
+    reported once as exact, never again as near. Notes with empty or
+    tokenless text are ignored (doctor already warns about empty
+    text). Each entry is {"kind": "exact" or "near", "source_ids":
+    [id, id], "notes": [record, record], "similarity": float}, ordered
+    by the stored position of the first, then the second note, so the
+    output is deterministic for the same store.
+    """
+    normalized = [" ".join(tokens(str(record.get("text") or ""))) for record in records]
+    pairs = []
+    exact_pairs = set()
+    by_text: dict = {}
+    for index, text in enumerate(normalized):
+        if text:
+            by_text.setdefault(text, []).append(index)
+    for indexes in by_text.values():
+        for pos, first in enumerate(indexes):
+            for second in indexes[pos + 1 :]:
+                exact_pairs.add((first, second))
+                pairs.append((first, second, "exact", 1.0))
+
+    start = max(0, len(records) - max_near_notes) if max_near_notes > 0 else len(records)
+    pool = list(range(start, len(records)))
+    docs = {index: tokens(str(records[index].get("text") or "")) for index in pool}
+    doc_freq: dict = {}
+    for index in pool:
+        for term in set(docs[index]):
+            doc_freq[term] = doc_freq.get(term, 0) + 1
+    total = len(pool)
+
+    def vector(index: int) -> dict:
+        counts: dict = {}
+        for term in docs[index]:
+            counts[term] = counts.get(term, 0) + 1
+        weights = {
+            term: (1 + math.log(count)) * math.log(1 + total / doc_freq[term])
+            for term, count in counts.items()
+        }
+        norm = math.sqrt(sum(w * w for w in weights.values()))
+        if norm == 0:
+            return {}
+        return {term: w / norm for term, w in weights.items()}
+
+    vectors = {index: vector(index) for index in pool}
+    postings: dict = {}
+    for index in pool:
+        for term in vectors[index]:
+            postings.setdefault(term, []).append(index)
+    candidates = set()
+    for indexes in postings.values():
+        for pos, first in enumerate(indexes):
+            for second in indexes[pos + 1 :]:
+                if (first, second) not in exact_pairs:
+                    candidates.add((first, second))
+    for first, second in sorted(candidates):
+        vec_a, vec_b = vectors[first], vectors[second]
+        if len(vec_a) > len(vec_b):
+            vec_a, vec_b = vec_b, vec_a
+        similarity = sum(weight * vec_b.get(term, 0.0) for term, weight in vec_a.items())
+        if similarity >= threshold:
+            pairs.append((first, second, "near", round(similarity, 4)))
+
+    pairs.sort(key=lambda item: (item[0], item[1]))
+    return [
+        {
+            "kind": kind,
+            "source_ids": [records[first].get("id", ""), records[second].get("id", "")],
+            "notes": [records[first], records[second]],
+            "similarity": similarity,
+        }
+        for first, second, kind, similarity in pairs
+    ]
