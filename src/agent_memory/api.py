@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 import os
+from collections.abc import Sequence
 from pathlib import Path
 
 from . import cache as cache_mod
@@ -429,6 +430,30 @@ class Memory:
     def count(self, *, session: str | None = None, tag: str | None = None) -> int:
         """Count notes, optionally filtered by session or tag."""
         return len(self._filter(self._records(), session, tag))
+
+    def update(
+        self, note_id: str, *, text: str | None = None, tags: Sequence[str] | None = None
+    ) -> dict | None:
+        """Edit one note by id or unique prefix; None when not found.
+
+        Secret redaction applies to the new text, as on every write
+        path. Raises ValueError on empty text.
+        """
+        record = store_mod.update(
+            self.store_path,
+            note_id,
+            text=text,
+            tags=None if tags is None else list(tags),
+            passphrase=self._passphrase,
+        )
+        self._cache_key = None
+        return record
+
+    def delete(self, note_id: str) -> bool:
+        """Delete one note by id or unique prefix. True when removed."""
+        removed = store_mod.delete(self.store_path, note_id, passphrase=self._passphrase)
+        self._cache_key = None
+        return removed
 
     def resolve(
         self,

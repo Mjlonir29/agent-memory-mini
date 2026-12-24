@@ -86,6 +86,7 @@ from . import store as store_mod
 from . import summary as summary_mod
 from . import templates as templates_mod
 from . import tui as tui_mod
+from . import ui as ui_mod
 from . import workspaces as workspaces_mod
 
 DEFAULT_STORE = Path(".agent-memory") / "memory.jsonl"
@@ -2354,6 +2355,20 @@ def cmd_serve(args) -> int:
     return server_mod.serve(_store_path(args), host=args.host, port=args.port, token=token)
 
 
+def cmd_ui(args) -> int:
+    if args.port < 0 or args.port > 65535:
+        print("error: --port must be between 0 and 65535", file=sys.stderr)
+        return 2
+    token = args.token or os.environ.get(server_mod.TOKEN_ENV) or None
+    return ui_mod.serve(
+        _store_path(args),
+        host=args.host,
+        port=args.port,
+        token=token,
+        open_browser=not args.no_open,
+    )
+
+
 def cmd_mcp(args) -> int:
     # Stdio is the MCP protocol channel, so the MCP server can never prompt:
     # an encrypted store is unlocked only from AGENT_MEMORY_PASSPHRASE.
@@ -3794,6 +3809,17 @@ def build_parser() -> argparse.ArgumentParser:
         "--token", default=None, help="Bearer token (default: AGENT_MEMORY_TOKEN or generated)."
     )
     p.set_defaults(func=cmd_serve)
+
+    p = sub.add_parser("ui", help="Open the local web dashboard (search, edit, delete, graph).")
+    p.add_argument("--host", default="127.0.0.1", help="Local bind host (default 127.0.0.1).")
+    p.add_argument("--port", type=int, default=8766, help="Bind port (default 8766).")
+    p.add_argument(
+        "--token", default=None, help="Bearer token (default: AGENT_MEMORY_TOKEN or generated)."
+    )
+    p.add_argument(
+        "--no-open", action="store_true", help="Print the URL without opening a browser."
+    )
+    p.set_defaults(func=cmd_ui)
 
     p = sub.add_parser("mcp", help="Serve the store as an MCP server on stdio.")
     p.set_defaults(func=cmd_mcp)
