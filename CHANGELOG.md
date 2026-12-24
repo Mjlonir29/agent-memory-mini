@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- `list --sort title` orders notes alphabetically by title (an explicit `title` value when a record carries one, otherwise the first non-empty line of the note text), case-insensitively and stably for equal titles; `--offset`/`--limit` page through the alphabetical order and `--reverse` reverses it. `--sort date` names the existing newest-first order, which stays the default, and an invalid sort value fails with a clear error listing the valid options (#324).
+
 ## [0.12.0] - 2026-12-24
 
 ### Added
