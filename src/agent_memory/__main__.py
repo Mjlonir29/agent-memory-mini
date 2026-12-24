@@ -1132,12 +1132,37 @@ def cmd_list(args) -> int:
     if args.days is not None:
         records = summary_mod.recent_records(records, args.days)
     records = summary_mod.filter_by_date(records, after, before)
+    if getattr(args, "sort", None) == "title":
+        # Alphabetical browsing: sort every match by title first, then page
+        # through that order with --offset/--limit. The sort is stable, so
+        # notes with equal titles keep their store order, also with
+        # --reverse (sorted(reverse=True) keeps equal keys in place).
+        ordered = sorted(records, key=_note_title_key, reverse=args.reverse)
+        selected = ordered[args.offset : args.offset + args.limit]
+        _print_json(selected, single_line=args.json)
+        return 0
     # Page from the newest end: --offset skips that many selected notes
     # before --limit applies, so limit+offset walks to older pages.
     end = len(records) - args.offset
     selected = records[max(0, end - args.limit) : end] if end > 0 else []
     _print_json(selected if args.reverse else selected[::-1], single_line=args.json)
     return 0
+
+
+def _note_title_key(record) -> str:
+    """Sort key for `list --sort title`: the note title, case-insensitive.
+
+    Notes have no separate title field in the store schema, so the title is
+    an explicit ``title`` value when a record carries one, otherwise the
+    first non-empty line of the note text.
+    """
+    title = record.get("title")
+    if isinstance(title, str) and title.strip():
+        return title.strip().casefold()
+    for line in str(record.get("text") or "").splitlines():
+        if line.strip():
+            return line.strip().casefold()
+    return ""
 
 
 def cmd_summary(args) -> int:
@@ -3552,7 +3577,19 @@ def build_parser() -> argparse.ArgumentParser:
         help="Only list notes having at least one of these tags.",
     )
     p.add_argument("--days", type=int, help="Only list notes from the last N days.")
-    p.add_argument("--reverse", action="store_true", help="Show the selected notes oldest first.")
+    p.add_argument(
+        "--sort",
+        choices=("date", "title"),
+        default=None,
+        help="Order notes by date (the default, newest first) or by title "
+        "(alphabetical, case-insensitive; the first line of the note text "
+        "when a note has no title).",
+    )
+    p.add_argument(
+        "--reverse",
+        action="store_true",
+        help="Reverse the order: oldest first, or reverse alphabetical with --sort title.",
+    )
     p.add_argument("--json", action="store_true", help="Print the JSON result on one line.")
     p.set_defaults(func=cmd_list)
 
