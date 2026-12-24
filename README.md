@@ -512,6 +512,23 @@ config file, then `.agent-memory/memory.jsonl`). Methods: `remember`
 written through the API are visible to the CLI and the MCP server, and
 the other way round. No extra dependencies.
 
+## Local dashboard
+
+See what your agent remembers, without reading JSONL:
+
+```bash
+agent-memory ui                 # opens http://127.0.0.1:8766/?token=...
+agent-memory ui --no-open       # print the URL only
+```
+
+Search, edit, add and delete memories, and see the memory graph
+(explicit links plus shared tags) as a clickable visual. Local only
+by design: it refuses non-local bind hosts, every request needs the
+generated token from the printed URL (or `--token` /
+`AGENT_MEMORY_TOKEN`), mutations need a dashboard header as a CSRF
+guard, and note text is rendered as text, never markup. Created by
+Umesh Tharuka Malaviarachchi at Histic and Xylos Labs.
+
 ## HTTP server
 
 Serve the store over local HTTP for non-Python tools and dashboards:
