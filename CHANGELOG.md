@@ -12,6 +12,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `show <id> --format markdown` prints one note with its full metadata (#379).
 - `tags --limit N` shows the first N tags after filtering by session and sorting (#378).
 - `edit --append TEXT` adds a line to an existing note and can be combined with `--tags` (#381).
+- `edit --remove-tag TAG` removes one tag from an existing note and can be combined with `--text` or `--append` (#400).
 - `sessions --json` prints session counts on one line and respects `--sort` (#373).
 
 ## [0.13.0] - 2026-12-25
