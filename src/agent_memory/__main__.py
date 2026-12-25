@@ -3055,6 +3055,17 @@ def cmd_config_show(args) -> int:
     """Print the effective store and session along with where each came from."""
     store_val, store_source = _effective_store(args)
     session_val, session_source = _effective_session(args)
+    if args.json:
+        _print_json(
+            {
+                "store": str(store_val),
+                "store_source": store_source,
+                "session": session_val,
+                "session_source": session_source,
+            },
+            single_line=True,
+        )
+        return 0
     print(f"store: {store_val} ({store_source})")
     print(f"session: {session_val} ({session_source})")
     return 0
@@ -4302,6 +4313,7 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Override session to inspect flag precedence.",
     )
+    cp.add_argument("--json", action="store_true", help="Print settings and sources as JSON.")
     cp.set_defaults(func=cmd_config_show)
 
     cp = cfg.add_parser("set", help="Set store or session in the config file.")

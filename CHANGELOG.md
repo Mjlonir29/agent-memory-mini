@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- `config show --json` prints the effective store and session with their sources for scripts (#375).
 - Plain text import: `import <file> --format txt` imports blank-line-separated plain text notes (preserving multiline content) using the default session and empty tags, with `--dry-run` support; default suffix detection is unchanged so `.txt` without `--format txt` still reads as JSONL (#382).
 - `graph --format dot` exports the memory graph for Graphviz, optionally limited to a note and its neighbours with `--depth` (#376).
 - JS/TS client package sketch (#278): `clients/js/` is a typed, zero-dependency client for `agent-memory serve` covering remember, recall, search, list and count, with configurable base URL and token and typed errors for 401, connection failures and other server answers. Hand-written `.d.ts` types, tests against a mock server, npm publishing out of scope.
